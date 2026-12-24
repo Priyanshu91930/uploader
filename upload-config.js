@@ -28,7 +28,7 @@ export default function handler(req, res) {
     botToken: botToken,
     dumpChatId: process.env.TELEGRAM_DUMP_CHAT_ID || process.env.TELEGRAM_CHANNEL_ID || '-1006002897037',
     streamBaseUrl:
-      process.env.CLOUDFLARE_STREAM_URL || 'https://linkwala.priyanshusolanki62.workers.dev',
+      process.env.CLOUDFLARE_STREAM_URL || 'https://linkwala.solankipriyanshu94.workers.dev',
   });
 }
 

@@ -16,7 +16,7 @@ import {
 import { indexTelegramFileRecord } from './services/fileProcessorService.js';
 
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
-const CLOUDFLARE_STREAM_URL = process.env.CLOUDFLARE_STREAM_URL || 'https://linkwala.priyanshusolanki62.workers.dev';
+const CLOUDFLARE_STREAM_URL = process.env.CLOUDFLARE_STREAM_URL || 'https://linkwala.solankipriyanshu94.workers.dev';
 // Toggle true (or set REQUIRE_GMAIL_CONNECT=true in env) to re-enable mandatory Gmail + 1-min OTP check
 const REQUIRE_GMAIL_CONNECT = process.env.REQUIRE_GMAIL_CONNECT === 'true';
 
