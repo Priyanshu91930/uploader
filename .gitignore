@@ -3,3 +3,4 @@ node_modules
 .DS_Store
 *gdrive_credentials.json
 config/gdrive_credentials.json
+cloudflare-worker.local.js

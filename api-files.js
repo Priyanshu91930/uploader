@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { connectDB } from './config/db.js';
 import File from './models/File.js';
 import {
@@ -55,8 +56,14 @@ export default async function handler(req, res) {
 
       const dto = toPublicFileDto(doc, origin);
       if (action === 'resolve') {
-        const workerSecret = process.env.WORKER_SHARED_SECRET || process.env.ADMIN_API_KEY;
-        const reqSecret = req.headers['x-worker-secret'];
+        const derivedSecret = process.env.TELEGRAM_BOT_TOKEN
+          ? crypto
+              .createHmac('sha256', process.env.TELEGRAM_BOT_TOKEN)
+              .update('linkwala-worker-resolve')
+              .digest('hex')
+          : '';
+        const workerSecret = process.env.WORKER_SHARED_SECRET || process.env.ADMIN_API_KEY || derivedSecret;
+        const reqSecret = String(req.headers['x-worker-secret'] || '');
         if (!workerSecret || reqSecret !== workerSecret) {
           return res.status(401).json({ success: false, error: 'Unauthorized worker resolve.' });
         }
