@@ -113,8 +113,8 @@ export default {
             const resolveJson = await resolveRes.json();
             const info = resolveJson?.resolve;
 
-            // For >20MB files (up to 2GB/4GB), stream via Hugging Face / MTProto Range bridge (0 Vercel bandwidth)
-            const hfBase = (env.HF_STREAMER_URL || 'https://priyanshu91933-linkwala.hf.space').trim().replace(/\/+$/, '');
+            // For >20MB files (up to 2GB/4GB), stream via Render/HF MTProto Range bridge (0 Vercel bandwidth)
+            const hfBase = (env.STREAMER_URL || env.HF_STREAMER_URL || 'https://priyanshu91933-linkwala.hf.space').trim().replace(/\/+$/, '');
             const isOver20Mb = Number(info?.fileSize || 0) > 20 * 1024 * 1024;
             if (isOver20Mb && hfBase && info?.telegramChannelId && info?.telegramMessageId) {
               const hfUrl =
