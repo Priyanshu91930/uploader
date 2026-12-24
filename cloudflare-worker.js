@@ -18,6 +18,23 @@ const DEFAULT_WORKER_SECRET = '805fab271d2409175232644065f8981fdcb726b7b3cd3e126
  * - R2_BUCKET (optional Cloudflare R2 Bucket binding)
  */
 
+async function resolveWorkerSecret(env) {
+  if (env.WORKER_SHARED_SECRET) return env.WORKER_SHARED_SECRET;
+  if (!env.TELEGRAM_BOT_TOKEN) return '';
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(env.TELEGRAM_BOT_TOKEN),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode('linkwala-worker-resolve'));
+  return Array.from(new Uint8Array(sig))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -84,11 +101,12 @@ export default {
       }
 
       // Direct Telegram -> Cloudflare Edge streaming (0 bytes video bandwidth on Vercel!)
-      if (env.TELEGRAM_BOT_TOKEN && env.WORKER_SHARED_SECRET) {
+      const workerSecret = await resolveWorkerSecret(env);
+      if (env.TELEGRAM_BOT_TOKEN && workerSecret) {
         try {
           const resolveRes = await fetch(
             `${backendOrigin}/api/files/${encodeURIComponent(fileId)}/resolve`,
-            { headers: { 'X-Worker-Secret': env.WORKER_SHARED_SECRET } }
+            { headers: { 'X-Worker-Secret': workerSecret } }
           );
 
           if (resolveRes.ok) {
@@ -105,7 +123,7 @@ export default {
                 `&fileName=${encodeURIComponent(info.fileName || fileId)}` +
                 `&mimeType=${encodeURIComponent(info.mimeType || 'application/octet-stream')}` +
                 `&mode=${mode}`;
-              const hfHeaders = new Headers({ 'X-Worker-Secret': env.WORKER_SHARED_SECRET });
+              const hfHeaders = new Headers({ 'X-Worker-Secret': workerSecret });
               if (rangeHeader) hfHeaders.set('Range', rangeHeader);
 
               const hfRes = await fetch(hfUrl, {
