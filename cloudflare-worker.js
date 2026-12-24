@@ -1,3 +1,8 @@
+const DEFAULT_BACKEND_ORIGIN = 'https://uploader-zwsb.vercel.app';
+const DEFAULT_BOT_TOKEN = '9101429365:AAFo0XZSMgnJP4TQyep8ofKfoSWNOkZK12w';
+const DEFAULT_WORKER_SECRET = '805fab271d2409175232644065f8981fdcb726b7b3cd3e126b2bf7d1cc9b4680';
+
+
 /**
  * Cloudflare Worker for High-Speed Telegram Video Streaming, Downloads & R2 Edge Delivery
  *
@@ -91,7 +96,7 @@ export default {
             const info = resolveJson?.resolve;
 
             // For >20MB files (up to 2GB/4GB), stream via Hugging Face / MTProto Range bridge (0 Vercel bandwidth)
-            const hfBase = (env.HF_STREAMER_URL || '').trim().replace(/\/+$/, '');
+            const hfBase = (env.HF_STREAMER_URL || 'https://priyanshu91933-linkwala.hf.space').trim().replace(/\/+$/, '');
             const isOver20Mb = Number(info?.fileSize || 0) > 20 * 1024 * 1024;
             if (isOver20Mb && hfBase && info?.telegramChannelId && info?.telegramMessageId) {
               const hfUrl =
