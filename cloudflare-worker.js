@@ -89,6 +89,36 @@ export default {
           if (resolveRes.ok) {
             const resolveJson = await resolveRes.json();
             const info = resolveJson?.resolve;
+
+            // For >20MB files (up to 2GB/4GB), stream via Hugging Face / MTProto Range bridge (0 Vercel bandwidth)
+            const hfBase = (env.HF_STREAMER_URL || '').trim().replace(/\/+$/, '');
+            const isOver20Mb = Number(info?.fileSize || 0) > 20 * 1024 * 1024;
+            if (isOver20Mb && hfBase && info?.telegramChannelId && info?.telegramMessageId) {
+              const hfUrl =
+                `${hfBase}/stream?channelId=${encodeURIComponent(info.telegramChannelId)}` +
+                `&messageId=${encodeURIComponent(info.telegramMessageId)}` +
+                `&fileName=${encodeURIComponent(info.fileName || fileId)}` +
+                `&mimeType=${encodeURIComponent(info.mimeType || 'application/octet-stream')}` +
+                `&mode=${mode}`;
+              const hfHeaders = new Headers({ 'X-Worker-Secret': env.WORKER_SHARED_SECRET });
+              if (rangeHeader) hfHeaders.set('Range', rangeHeader);
+
+              const hfRes = await fetch(hfUrl, {
+                method: request.method,
+                headers: hfHeaders,
+              });
+              if (hfRes.ok || hfRes.status === 206) {
+                const outHeaders = new Headers(hfRes.headers);
+                outHeaders.set('Access-Control-Allow-Origin', '*');
+                outHeaders.set('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges, Content-Disposition');
+                return new Response(hfRes.body, {
+                  status: hfRes.status,
+                  statusText: hfRes.statusText,
+                  headers: outHeaders,
+                });
+              }
+            }
+
             if (info?.telegramFileId) {
               const tgApiBase = (env.TELEGRAM_BOT_API_SERVER || 'https://api.telegram.org').replace(/\/+$/, '');
               const getFileRes = await fetch(

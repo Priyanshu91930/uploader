@@ -75,6 +75,8 @@ export default async function handler(req, res) {
             fileSize: doc.fileSize,
             mimeType: doc.mimeType,
             telegramFileId: doc.telegramFileId,
+            telegramChannelId: doc.telegramChannelId,
+            telegramMessageId: doc.telegramMessageId,
             r2Mirrored: Boolean(doc.r2Mirrored),
             r2Key: doc.r2Key || null,
           },
