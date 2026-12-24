@@ -1,8 +1,71 @@
 import { connectDB } from './config/db.js';
 import Video from './models/Video.js';
+import User from './models/User.js';
+import File from './models/File.js';
+import TelegramConnectSession from './models/TelegramConnectSession.js';
+import {
+  isAuthorizedTelegramAdmin,
+  normalizeEmail,
+  verifyConnectCode,
+  toPublicFileDto,
+} from './lib/security.js';
+import {
+  copyFileToStorageChannel,
+  extractTelegramMediaMeta,
+} from './services/telegramStorageService.js';
+import { indexTelegramFileRecord } from './services/fileProcessorService.js';
 
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const CLOUDFLARE_STREAM_URL = process.env.CLOUDFLARE_STREAM_URL || 'https://linkwala.priyanshusolanki62.workers.dev';
+
+function getPublicOrigin(req) {
+  const configured = (process.env.APP_PUBLIC_URL || '').trim().replace(/\/+$/, '');
+  if (configured && !/workers\.dev|r2\.dev|cloudflare/i.test(configured)) {
+    return configured;
+  }
+  const hostOrigin = req?.headers?.host
+    ? `${req.headers['x-forwarded-proto'] || 'https'}://${req.headers.host}`
+    : 'https://api-brainaxe.vercel.app';
+  return /workers\.dev|r2\.dev|cloudflare/i.test(hostOrigin)
+    ? 'https://api-brainaxe.vercel.app'
+    : hostOrigin;
+}
+
+async function linkTelegramUserToEmail(email, fromUser) {
+  const tgId = String(fromUser.id);
+  // Ensure this Telegram user isn't left bound to an older Gmail
+  await User.updateMany(
+    { telegramUserId: tgId, email: { $ne: email } },
+    {
+      $set: {
+        telegramUserId: null,
+        telegramUsername: null,
+        telegramFirstName: null,
+        telegramConnectedAt: null,
+      },
+    }
+  );
+
+  const user = await User.findOneAndUpdate(
+    { email },
+    {
+      $set: {
+        email,
+        telegramUserId: tgId,
+        telegramUsername: fromUser.username || null,
+        telegramFirstName: fromUser.first_name || null,
+        telegramConnectedAt: new Date(),
+      },
+      $setOnInsert: {
+        deviceId: `email:${email}`,
+      },
+    },
+    { upsert: true, new: true }
+  );
+
+  await TelegramConnectSession.deleteOne({ telegramUserId: tgId }).catch(() => {});
+  return user;
+}
 
 /**
  * Send interactive message to Telegram chat
@@ -184,45 +247,286 @@ export default async function handler(req, res) {
     setTimeout(() => processedMessages.delete(dedupeKey), 30000);
 
     const chatId = message.chat.id;
+    const isPrivateChat = message.chat?.type === 'private';
+    const senderId = message.from?.id ? String(message.from.id) : '';
     const text = message.text?.trim() || '';
+    const publicOrigin = getPublicOrigin(req);
 
-    // Handle Bot Commands (/start, /help, /stats)
-    if (text.startsWith('/start')) {
-      await sendTelegramMessage(
-        chatId,
-        `👋 <b>Welcome to LinkWala Bot!</b>\n\n` +
-          `Main aapki videos aur photos ko Cloudflare Edge CDN se stream aur auto-index karta hoon!\n\n` +
-          `<b>Kaise use karein:</b>\n` +
-          `• Dump Channel me photo + caption me dump video link post karein\n` +
-          `• Main dump post se direct video uthakar Cloudflare streaming link bana dunga!\n\n` +
-          `🌐 <b>Official Website:</b> <a href="https://www.tg.linkwala.com">www.tg.linkwala.com</a>`,
-        {
-          reply_markup: {
-            inline_keyboard: [
-              [{ text: '📢 Join Official Channel', url: 'https://t.me/+PuWfxzC2QEVkNzA1' }],
-              [{ text: '🌐 Creator Website', url: 'https://www.tg.linkwala.com' }],
-            ],
-          },
+    // Handle Bot Commands (/start, /connect, /disconnect, /myfiles, /stats)
+    if (isPrivateChat && text) {
+      await connectDB();
+
+      // 1-shot connect: "/connect user@gmail.com 123456" OR "user@gmail.com 123456"
+      const pairMatch = text.match(/^(?:\/connect\s+)?([^\s@]+@[^\s@]+\.[^\s@]+)[\s,]+(\d{6})$/i);
+      if (pairMatch) {
+        const email = normalizeEmail(pairMatch[1]);
+        const code = pairMatch[2];
+        if (!email || !verifyConnectCode(email, code)) {
+          await sendTelegramMessage(
+            chatId,
+            `❌ <b>Invalid or expired code.</b>\n\n` +
+              `Code har 1 minute me change hota hai. Please check the latest code in:\n` +
+              `<b>LinkWala App → Settings → Connect to Telegram</b>`
+          );
+          return res.status(200).json({ status: 'Invalid connect code' });
         }
-      );
-      return res.status(200).json({ status: 'Handled /start' });
+
+        await linkTelegramUserToEmail(email, message.from);
+        await sendTelegramMessage(
+          chatId,
+          `✅ <b>Connected to LinkWala!</b>\n\n` +
+            `📧 <b>Account:</b> <code>${email}</code>\n\n` +
+            `Ab aap mujhe koi bhi <b>video, photo, PDF, APK, ZIP ya document</b> bhejein — ` +
+            `main use aapke cloud me save karke aapko direct LinkWala share link dunga!`
+        );
+        return res.status(200).json({ success: true, status: 'Connected via pair', email });
+      }
+
+      if (text.startsWith('/start') || text.startsWith('/connect')) {
+        const existingUser = senderId
+          ? await User.findOne({ telegramUserId: senderId }).lean()
+          : null;
+
+        if (existingUser?.email && !text.startsWith('/connect')) {
+          await sendTelegramMessage(
+            chatId,
+            `👋 <b>Welcome back to LinkWala Uploader Bot!</b>\n\n` +
+              `✅ <b>Connected Gmail:</b> <code>${existingUser.email}</code>\n\n` +
+              `📤 Koi bhi video ya file bhejein, main use save karke aapko LinkWala share link de dunga.\n\n` +
+              `• /myfiles — Aapki saved files dekhne ke liye\n` +
+              `• /disconnect — Gmail unlink karne ke liye`
+          );
+          return res.status(200).json({ status: 'Handled /start connected' });
+        }
+
+        await sendTelegramMessage(
+          chatId,
+          `👋 <b>Welcome to LinkWala Bot!</b>\n\n` +
+            `Apni files save karne aur share link paane ke liye pehle apna app Gmail connect karein:\n\n` +
+            `1️⃣ <b>LinkWala App → Settings → Connect to Telegram</b> open karein\n` +
+            `2️⃣ Apna <b>Gmail</b> aur screen par dikhne wala <b>6-digit code</b> (jo har 1 min me change hota hai) yahan bhejein:\n\n` +
+            `<b>Format:</b> <code>your@gmail.com 123456</code>\n` +
+            `<i>(Ya pehle sirf apna Gmail bhejein, phir main code puchunga!)</i>`
+        );
+        return res.status(200).json({ status: 'Handled /start or /connect' });
+      }
+
+      if (text.startsWith('/disconnect')) {
+        if (senderId) {
+          await User.updateMany(
+            { telegramUserId: senderId },
+            {
+              $set: {
+                telegramUserId: null,
+                telegramUsername: null,
+                telegramFirstName: null,
+                telegramConnectedAt: null,
+              },
+            }
+          );
+          await TelegramConnectSession.deleteOne({ telegramUserId: senderId }).catch(() => {});
+        }
+        await sendTelegramMessage(
+          chatId,
+          `🔌 <b>Disconnected!</b>\nAapka Telegram ab kisi Gmail se linked nahi hai. Dobara connect karne ke liye apna Gmail + 1-min code bhejein.`
+        );
+        return res.status(200).json({ status: 'Handled /disconnect' });
+      }
+
+      if (text.startsWith('/myfiles')) {
+        const linked = senderId ? await User.findOne({ telegramUserId: senderId }).lean() : null;
+        if (!linked?.email) {
+          await sendTelegramMessage(
+            chatId,
+            `🔒 Pehle apna Gmail connect karein! <b>LinkWala App → Settings → Connect to Telegram</b> se Gmail + 1-min code bhejein.`
+          );
+          return res.status(200).json({ status: 'Unlinked /myfiles' });
+        }
+        const recent = await File.find({ ownerEmail: linked.email, status: 'active' })
+          .sort({ createdAt: -1 })
+          .limit(5)
+          .lean();
+        const totalCount = await File.countDocuments({ ownerEmail: linked.email, status: 'active' });
+        if (recent.length === 0) {
+          await sendTelegramMessage(
+            chatId,
+            `📂 <b>${linked.email}</b> par abhi koi file upload nahi hui hai. Mujhe koi bhi file bhejein!`
+          );
+          return res.status(200).json({ status: 'Empty /myfiles' });
+        }
+        const lines = recent
+          .map((f, i) => `${i + 1}. <b>${f.fileName}</b>\n🔗 ${toPublicFileDto(f, publicOrigin).shareUrl}`)
+          .join('\n\n');
+        await sendTelegramMessage(
+          chatId,
+          `📂 <b>Your Cloud Files (${totalCount}):</b>\n\n${lines}`
+        );
+        return res.status(200).json({ status: 'Handled /myfiles' });
+      }
+
+      // 2-step flow Step 1: User sends Gmail only
+      const emailOnly = normalizeEmail(text.replace(/^\/connect\s+/i, ''));
+      if (emailOnly) {
+        await TelegramConnectSession.findOneAndUpdate(
+          { telegramUserId: senderId },
+          {
+            telegramUserId: senderId,
+            pendingEmail: emailOnly,
+            expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+          },
+          { upsert: true, new: true }
+        );
+        await sendTelegramMessage(
+          chatId,
+          `📧 Gmail mila: <b>${emailOnly}</b>\n\n` +
+            `Ab <b>LinkWala App → Settings → Connect to Telegram</b> me dikh raha <b>6-digit code</b> bhejein (har 1 min me change hota hai):`
+        );
+        return res.status(200).json({ status: 'Pending code prompt' });
+      }
+
+      // 2-step flow Step 2: User sends 6-digit code after sending Gmail
+      const codeOnlyMatch = text.match(/^\d{6}$/);
+      if (codeOnlyMatch) {
+        const session = await TelegramConnectSession.findOne({
+          telegramUserId: senderId,
+          expiresAt: { $gt: new Date() },
+        }).lean();
+
+        if (!session?.pendingEmail) {
+          await sendTelegramMessage(
+            chatId,
+            `ℹ️ Pehle apna app wala <b>Gmail</b> bhejein (ya ek saath likhein: <code>your@gmail.com ${codeOnlyMatch[0]}</code>).`
+          );
+          return res.status(200).json({ status: 'Missing pending email' });
+        }
+
+        if (!verifyConnectCode(session.pendingEmail, codeOnlyMatch[0])) {
+          await sendTelegramMessage(
+            chatId,
+            `❌ <b>Code galat ya expire ho gaya hai.</b>\n` +
+              `Code har 1 min me badalta hai — App me naya code dekh kar dobara bhejein.`
+          );
+          return res.status(200).json({ status: 'Invalid 2-step code' });
+        }
+
+        await linkTelegramUserToEmail(session.pendingEmail, message.from);
+        await sendTelegramMessage(
+          chatId,
+          `✅ <b>Successfully Connected!</b>\n\n` +
+            `📧 <b>Gmail:</b> <code>${session.pendingEmail}</code>\n\n` +
+            `Ab aap mujhe koi bhi file ya video bhej sakte hain — main use save karke aapko LinkWala share link dunga!`
+        );
+        return res.status(200).json({ success: true, status: 'Connected 2-step', email: session.pendingEmail });
+      }
+
+      if (!text.startsWith('/stats')) {
+        await sendTelegramMessage(
+          chatId,
+          `ℹ️ Connect karne ke liye <b>LinkWala App → Settings → Connect to Telegram</b> se Gmail aur 6-digit code aise bhejein:\n<code>your@gmail.com 123456</code>\n\nYa connected hone ke baad seedha file/video bhejein!`
+        );
+        return res.status(200).json({ status: 'Private text hint sent' });
+      }
     }
 
     if (text.startsWith('/stats')) {
       await connectDB();
-      const count = await Video.countDocuments();
+      const count = await File.countDocuments({ status: 'active' });
+      const legacyCount = await Video.countDocuments();
       await sendTelegramMessage(
         chatId,
         `📊 <b>LinkWala Database Stats:</b>\n\n` +
-          `• Total Indexed Posts: <b>${count}</b>\n` +
-          `• Cloudflare Edge CDN: <b>Active (Videos + Images)</b>\n` +
-          `• Serverless Status: <b>Online</b>`
+          `• Cloud Files: <b>${count}</b>\n` +
+          `• Indexed Posts: <b>${legacyCount}</b>\n` +
+          `• Status: <b>Online</b>`
       );
       return res.status(200).json({ status: 'Handled /stats' });
     }
 
     const videoObj = message.video || message.document;
     const photoArr = message.photo;
+
+    // 0. MULTI-USER & ADMIN PRIVATE STORAGE UPLOAD HANDLER (Videos, images, PDFs, APKs, ZIPs, audio)
+    const mediaMeta = extractTelegramMediaMeta(message);
+    if (isPrivateChat && mediaMeta) {
+      await connectDB();
+      const connectedUser = senderId
+        ? await User.findOne({ telegramUserId: senderId }).lean()
+        : null;
+      const isAdmin = isAuthorizedTelegramAdmin(senderId);
+
+      if (!connectedUser?.email && !isAdmin) {
+        await sendTelegramMessage(
+          chatId,
+          `🔒 <b>Account Not Connected</b>\n\n` +
+            `File upload karne ke liye pehle apna app Gmail connect karein:\n` +
+            `1️⃣ Open <b>LinkWala App → Settings → Connect to Telegram</b>\n` +
+            `2️⃣ Apna Gmail aur 1-minute code yahan bhejein (e.g. <code>your@gmail.com 123456</code>)`,
+          { reply_to_message_id: message.message_id }
+        );
+        return res.status(200).json({ status: 'Unconnected upload rejected' });
+      }
+
+      try {
+        const { telegramChannelId, telegramMessageId } = await copyFileToStorageChannel(
+          chatId,
+          message.message_id
+        );
+
+        const { file, isDuplicate } = await indexTelegramFileRecord({
+          fileName: mediaMeta.fileName,
+          fileSize: mediaMeta.fileSize,
+          mimeType: mediaMeta.mimeType,
+          fileType: mediaMeta.fileType,
+          telegramChannelId,
+          telegramMessageId,
+          telegramFileId: mediaMeta.telegramFileId,
+          telegramFileUniqueId: mediaMeta.telegramFileUniqueId,
+          thumbnail: null,
+          duration: mediaMeta.duration,
+          uploadedByAdminId: !connectedUser?.email && isAdmin ? senderId : null,
+          ownerEmail: connectedUser?.email || null,
+          uploadedByTelegramId: senderId,
+        });
+
+        const publicDto = toPublicFileDto(file, publicOrigin);
+        const shareUrl = publicDto.shareUrl;
+        const sizeMb =
+          file.fileSize > 0
+            ? file.fileSize >= 1024 * 1024
+              ? `${(file.fileSize / (1024 * 1024)).toFixed(2)} MB`
+              : `${(file.fileSize / 1024).toFixed(0)} KB`
+            : '0 B';
+
+        await sendTelegramMessage(
+          chatId,
+          `${isDuplicate ? 'ℹ️ <b>Already in Your Cloud</b>' : '✅ <b>Saved to Your LinkWala Cloud!</b>'}\n\n` +
+            (connectedUser?.email ? `📧 <b>Account:</b> ${connectedUser.email}\n` : '') +
+            `📄 <b>File:</b> ${file.fileName}\n` +
+            `📦 <b>Size:</b> ${sizeMb}\n` +
+            `🏷️ <b>Type:</b> ${file.fileType.toUpperCase()}\n\n` +
+            `🔗 <b>Share Link:</b>\n<code>${shareUrl}</code>`,
+          {
+            reply_to_message_id: message.message_id,
+            reply_markup: {
+              inline_keyboard: [[{ text: '▶ Open in LinkWala App', url: shareUrl }]],
+            },
+          }
+        );
+        return res.status(200).json({
+          success: true,
+          fileId: file.fileId,
+          shareUrl,
+          isDuplicate,
+        });
+      } catch (adminUploadErr) {
+        await sendTelegramMessage(
+          chatId,
+          `❌ <b>Processing Failed:</b> ${adminUploadErr.message}`,
+          { reply_to_message_id: message.message_id }
+        );
+        return res.status(500).json({ success: false, error: adminUploadErr.message });
+      }
+    }
 
     // 1. DUMP CHANNEL POST HANDLER: Photo posted with Telegram Post Link in caption
     if (photoArr && photoArr.length > 0) {

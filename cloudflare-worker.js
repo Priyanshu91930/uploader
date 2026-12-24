@@ -1,21 +1,168 @@
 /**
- * Cloudflare Worker for High-Speed Telegram Video Streaming & Image CDN
- * 
- * Features:
- * - /stream?path=videos/... -> High-speed Range video streaming with Edge Cache
- * - /image?path=photos/...  -> Instant photo CDN with 30-day Edge Cache
- * 
- * Environment Variable in Cloudflare Worker settings:
- * - TELEGRAM_BOT_TOKEN: Your Bot Token from @BotFather
+ * Cloudflare Worker for High-Speed Telegram Video Streaming, Downloads & R2 Edge Delivery
+ *
+ * Supported Routes:
+ * - /watch/:fileId         -> Video streaming with HTTP Range & Edge Cache
+ * - /download/:fileId      -> Direct download with Content-Disposition & Range
+ * - /stream?path=...       -> Legacy Telegram stream proxy
+ * - /image?path=...        -> Legacy Telegram image CDN proxy
+ *
+ * Worker Environment Variables / Bindings:
+ * - BACKEND_ORIGIN (e.g. https://api-brainaxe.vercel.app)
+ * - TELEGRAM_BOT_TOKEN (for legacy /stream & /image)
+ * - R2_BUCKET (optional Cloudflare R2 Bucket binding)
  */
 
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
-    // 1. Support both /stream and /image endpoints
+    if (request.method === 'OPTIONS') {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+          'Access-Control-Allow-Headers': 'Range, Content-Type, Authorization',
+        },
+      });
+    }
+
+    // 1. Cloud Storage Watch & Download routes: /watch/:fileId or /download/:fileId
+    const watchMatch = url.pathname.match(/^\/watch\/([^/]+)$/);
+    const downloadMatch = url.pathname.match(/^\/download\/([^/]+)$/);
+
+    if (watchMatch || downloadMatch) {
+      const fileId = decodeURIComponent((watchMatch || downloadMatch)[1]);
+      const mode = watchMatch ? 'watch' : 'download';
+      const backendOrigin = (env.BACKEND_ORIGIN || 'https://api-brainaxe.vercel.app').replace(/\/+$/, '');
+      const rangeHeader = request.headers.get('Range');
+
+      // Optional direct R2 binding fast-path if R2_BUCKET is bound to this Worker
+      if (env.R2_BUCKET) {
+        try {
+          const metaRes = await fetch(`${backendOrigin}/api/files/${encodeURIComponent(fileId)}/metadata`);
+          if (metaRes.ok) {
+            const metaJson = await metaRes.json();
+            const meta = metaJson?.metadata;
+            if (meta?.r2Mirrored) {
+              const safeName = (meta.fileName || fileId).replace(/[^\w.\-]/g, '_');
+              const objectKey = `files/${fileId}/${safeName}`;
+              const r2Obj = await env.R2_BUCKET.get(objectKey, rangeHeader ? { range: request.headers } : undefined);
+              if (r2Obj) {
+                const headers = new Headers();
+                r2Obj.writeHttpMetadata(headers);
+                headers.set('Accept-Ranges', 'bytes');
+                headers.set('Access-Control-Allow-Origin', '*');
+                headers.set('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges, Content-Disposition');
+                headers.set(
+                  'Content-Disposition',
+                  mode === 'download'
+                    ? `attachment; filename="${meta.fileName || fileId}"`
+                    : `inline; filename="${meta.fileName || fileId}"`
+                );
+                if (r2Obj.range) {
+                  const start = r2Obj.range.offset || 0;
+                  const len = r2Obj.range.length || r2Obj.size;
+                  headers.set('Content-Range', `bytes ${start}-${start + len - 1}/${r2Obj.size}`);
+                  headers.set('Content-Length', String(len));
+                  return new Response(r2Obj.body, { status: 206, headers });
+                }
+                headers.set('Content-Length', String(r2Obj.size));
+                return new Response(r2Obj.body, { status: 200, headers });
+              }
+            }
+          }
+        } catch (e) {
+          // Fall through cleanly to backend delivery proxy
+        }
+      }
+
+      // Direct Telegram -> Cloudflare Edge streaming (0 bytes video bandwidth on Vercel!)
+      if (env.TELEGRAM_BOT_TOKEN && env.WORKER_SHARED_SECRET) {
+        try {
+          const resolveRes = await fetch(
+            `${backendOrigin}/api/files/${encodeURIComponent(fileId)}/resolve`,
+            { headers: { 'X-Worker-Secret': env.WORKER_SHARED_SECRET } }
+          );
+
+          if (resolveRes.ok) {
+            const resolveJson = await resolveRes.json();
+            const info = resolveJson?.resolve;
+            if (info?.telegramFileId) {
+              const tgApiBase = (env.TELEGRAM_BOT_API_SERVER || 'https://api.telegram.org').replace(/\/+$/, '');
+              const getFileRes = await fetch(
+                `${tgApiBase}/bot${env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${encodeURIComponent(info.telegramFileId)}`
+              );
+              const getFileData = await getFileRes.json();
+
+              if (getFileData.ok && getFileData.result?.file_path) {
+                const filePath = getFileData.result.file_path;
+                const tgFileUrl = filePath.startsWith('http')
+                  ? filePath
+                  : `${tgApiBase}/file/bot${env.TELEGRAM_BOT_TOKEN}/${filePath}`;
+
+                const tgHeaders = new Headers();
+                if (rangeHeader) tgHeaders.set('Range', rangeHeader);
+
+                const tgRes = await fetch(tgFileUrl, {
+                  method: request.method,
+                  headers: tgHeaders,
+                });
+
+                const outHeaders = new Headers(tgRes.headers);
+                const safeName = (info.fileName || fileId).replace(/["\r\n]/g, '');
+                outHeaders.set('Content-Type', info.mimeType || outHeaders.get('Content-Type') || 'application/octet-stream');
+                outHeaders.set('Accept-Ranges', 'bytes');
+                outHeaders.set('Access-Control-Allow-Origin', '*');
+                outHeaders.set('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges, Content-Disposition');
+                outHeaders.set(
+                  'Content-Disposition',
+                  mode === 'download'
+                    ? `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(safeName)}`
+                    : `inline; filename="${safeName}"`
+                );
+                outHeaders.set('Cache-Control', mode === 'download' ? 'private, max-age=3600' : 'public, max-age=86400');
+
+                return new Response(tgRes.body, {
+                  status: tgRes.status,
+                  statusText: tgRes.statusText,
+                  headers: outHeaders,
+                });
+              }
+            }
+          }
+        } catch (directErr) {
+          // Fall back to backend delivery endpoint if needed
+        }
+      }
+
+      // Fallback proxy through backend delivery endpoint
+      const targetUrl = `${backendOrigin}/${mode}/${encodeURIComponent(fileId)}${url.search}`;
+      const fwdHeaders = new Headers();
+      if (rangeHeader) fwdHeaders.set('Range', rangeHeader);
+
+      const upstream = await fetch(targetUrl, {
+        method: request.method,
+        headers: fwdHeaders,
+      });
+
+      const respHeaders = new Headers(upstream.headers);
+      respHeaders.set('Access-Control-Allow-Origin', '*');
+      respHeaders.set('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges, Content-Disposition');
+
+      return new Response(upstream.body, {
+        status: upstream.status,
+        statusText: upstream.statusText,
+        headers: respHeaders,
+      });
+    }
+
+    // 2. Legacy /stream and /image endpoints (preserved)
     if (url.pathname !== '/stream' && url.pathname !== '/image') {
-      return new Response('Endpoints available: /stream?path=... or /image?path=...', { status: 404 });
+      return new Response('Endpoints: /watch/:fileId, /download/:fileId, /stream?path=..., /image?path=...', {
+        status: 404,
+      });
     }
 
     const filePath = url.searchParams.get('path');
@@ -28,9 +175,7 @@ export default {
       return new Response('Server configuration error: TELEGRAM_BOT_TOKEN is missing', { status: 500 });
     }
 
-    // Direct Telegram file download CDN URL
     const telegramFileUrl = `https://api.telegram.org/file/bot${botToken}/${filePath}`;
-
     const isImage = url.pathname === '/image';
     const rangeHeader = request.headers.get('Range');
     const headers = new Headers();
@@ -38,7 +183,6 @@ export default {
       headers.set('Range', rangeHeader);
     }
 
-    // Attempt to match from Cloudflare Global Edge Cache
     const cache = caches.default;
     const cacheKey = new Request(url.toString(), {
       headers: request.headers,
@@ -46,26 +190,21 @@ export default {
     });
 
     let response;
-    // For images or non-range video requests, check cache
     if (!rangeHeader) {
       response = await cache.match(cacheKey);
     }
 
     if (!response) {
-      // Fetch from Telegram CDN
       const tgResponse = await fetch(telegramFileUrl, { headers });
-
       const newHeaders = new Headers(tgResponse.headers);
       newHeaders.set('Access-Control-Allow-Origin', '*');
       newHeaders.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
       newHeaders.set('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
 
       if (isImage) {
-        // Cache images on Cloudflare Edge for 30 days
         newHeaders.set('Cache-Control', 'public, max-age=2592000, s-maxage=2592000');
         newHeaders.set('Content-Type', tgResponse.headers.get('Content-Type') || 'image/jpeg');
       } else {
-        // Cache videos for 7 days
         newHeaders.set('Cache-Control', 'public, max-age=604800, s-maxage=604800');
       }
 
@@ -75,7 +214,6 @@ export default {
         headers: newHeaders,
       });
 
-      // Put into Cloudflare Edge Cache
       if (tgResponse.status === 200 && !rangeHeader) {
         ctx.waitUntil(cache.put(cacheKey, response.clone()));
       }

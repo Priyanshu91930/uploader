@@ -1,29 +1,73 @@
-/**
- * Smart Universal Video Stream Redirect Handler for LinkWala
- * Opens LinkWala app directly to stream the video!
- */
-export default function handler(req, res) {
-  const { url = '', title = 'Shared Video' } = req.query;
+import { connectDB } from './config/db.js';
+import File from './models/File.js';
 
-  if (!url) {
-    return res.status(400).send('Missing "url" query parameter');
+function escapeHtml(str = '') {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatSize(bytes = 0) {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${bytes} B`;
+}
+
+/**
+ * Smart Universal Share Redirect Handler for LinkWala
+ * Opens LinkWala app directly without exposing storage/CDN URLs.
+ */
+export default async function handler(req, res) {
+  const { url = '', title = 'Shared Video', fileId = '' } = req.query;
+
+  let displayTitle = title || 'Shared Media';
+  let subtitleMeta = 'Open in LinkWala App to stream or download securely';
+  let appSchemeUrl = '';
+  let intentUrl = '';
+
+  if (fileId) {
+    const cleanId = String(fileId).trim();
+    try {
+      await connectDB();
+      const doc = await File.findOne({ fileId: cleanId, status: 'active' }).lean();
+      if (!doc) {
+        return res.status(404).send('File not found or has been removed.');
+      }
+      displayTitle = doc.fileName || 'Shared File';
+      const sizeStr = formatSize(doc.fileSize);
+      const typeStr = (doc.fileType || 'FILE').toUpperCase();
+      subtitleMeta = sizeStr ? `${typeStr} • ${sizeStr}` : typeStr;
+    } catch (err) {
+      return res.status(500).send('Unable to load file info.');
+    }
+
+    const encodedId = encodeURIComponent(cleanId);
+    appSchemeUrl = `linkwala://file?id=${encodedId}`;
+    intentUrl = `intent://file?id=${encodedId}#Intent;scheme=linkwala;package=com.linkwala.official;end`;
+  } else {
+    if (!url) {
+      return res.status(400).send('Missing "url" or "fileId" query parameter');
+    }
+    const encodedUrl = encodeURIComponent(url.trim());
+    const encodedTitle = encodeURIComponent((title || 'Shared Video').trim());
+    appSchemeUrl = `linkwala://watch?url=${encodedUrl}&title=${encodedTitle}`;
+    intentUrl = `intent://watch?url=${encodedUrl}&title=${encodedTitle}#Intent;scheme=linkwala;package=com.linkwala.official;end`;
   }
 
-  const encodedUrl = encodeURIComponent(url.trim());
-  const encodedTitle = encodeURIComponent((title || 'Shared Video').trim());
-
-  // Direct Scheme URL
-  const appSchemeUrl = `linkwala://watch?url=${encodedUrl}&title=${encodedTitle}`;
-
-  // Standard Android Chrome Intent format
-  const intentUrl = `intent://watch?url=${encodedUrl}&title=${encodedTitle}#Intent;scheme=linkwala;package=com.linkwala.official;end`;
+  const safeTitle = escapeHtml(displayTitle);
+  const safeMeta = escapeHtml(subtitleMeta);
 
   const html = `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${title} - LinkWala Stream</title>
+  <title>${safeTitle} - LinkWala</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -144,8 +188,8 @@ export default function handler(req, res) {
 <body>
   <div class="card">
     <div class="badge">🎬 LinkWala App Exclusive</div>
-    <h1>${title}</h1>
-    <p>This content is streamable exclusively inside the LinkWala App.</p>
+    <h1>${safeTitle}</h1>
+    <p>${safeMeta}</p>
 
     <div class="app-lock-box">
       <div class="lock-icon">🔒</div>

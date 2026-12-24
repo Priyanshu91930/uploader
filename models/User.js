@@ -8,10 +8,30 @@ const UserSchema = new mongoose.Schema(
       unique: true,
       index: true,
     },
+    email: {
+      type: String,
+      unique: true,
+      sparse: true,
+      lowercase: true,
+      trim: true,
+      index: true,
+    },
     telegramUserId: {
       type: String,
       default: null,
       index: true,
+    },
+    telegramUsername: {
+      type: String,
+      default: null,
+    },
+    telegramFirstName: {
+      type: String,
+      default: null,
+    },
+    telegramConnectedAt: {
+      type: Date,
+      default: null,
     },
     isTelegramJoined: {
       type: Boolean,

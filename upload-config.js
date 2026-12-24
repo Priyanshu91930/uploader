@@ -26,7 +26,7 @@ export default function handler(req, res) {
   return res.status(200).json({
     success: true,
     botToken: botToken,
-    dumpChatId: process.env.TELEGRAM_DUMP_CHAT_ID || '-1004315694064',
+    dumpChatId: process.env.TELEGRAM_DUMP_CHAT_ID || process.env.TELEGRAM_CHANNEL_ID || '-1006002897037',
     streamBaseUrl:
       process.env.CLOUDFLARE_STREAM_URL || 'https://linkwala.priyanshusolanki62.workers.dev',
   });

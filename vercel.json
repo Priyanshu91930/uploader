@@ -8,6 +8,58 @@
   ],
   "routes": [
     {
+      "src": "/api/telegram/upload",
+      "dest": "/api-telegram-upload.js"
+    },
+    {
+      "src": "/api/telegram/connect-code",
+      "dest": "/api-telegram-connect.js"
+    },
+    {
+      "src": "/s/([^/]+)",
+      "dest": "/watch.js?fileId=$1"
+    },
+    {
+      "src": "/share/([^/]+)",
+      "dest": "/watch.js?fileId=$1"
+    },
+    {
+      "src": "/api/files/([^/]+)/watch",
+      "dest": "/file-delivery.js?mode=watch&fileId=$1"
+    },
+    {
+      "src": "/api/files/([^/]+)/download",
+      "dest": "/file-delivery.js?mode=download&fileId=$1"
+    },
+    {
+      "src": "/api/files/([^/]+)/metadata",
+      "dest": "/api-files.js?fileId=$1&action=metadata"
+    },
+    {
+      "src": "/api/files/([^/]+)/resolve",
+      "dest": "/api-files.js?fileId=$1&action=resolve"
+    },
+    {
+      "src": "/api/files/([^/]+)",
+      "dest": "/api-files.js?fileId=$1"
+    },
+    {
+      "src": "/api/files",
+      "dest": "/api-files.js"
+    },
+    {
+      "src": "/api/admin/storage/([^/]+)",
+      "dest": "/api-admin-storage.js?action=$1"
+    },
+    {
+      "src": "/watch/([^/]+)",
+      "dest": "/file-delivery.js?mode=watch&fileId=$1"
+    },
+    {
+      "src": "/download/([^/]+)",
+      "dest": "/file-delivery.js?mode=download&fileId=$1"
+    },
+    {
       "src": "/api/bot/(.*)",
       "dest": "/$1.js"
     },
