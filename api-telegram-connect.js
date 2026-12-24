@@ -41,6 +41,24 @@ export default async function handler(req, res) {
     await connectDB();
 
     if (req.method === 'GET') {
+      if (req.query.action === 'webhook-status') {
+        const token = process.env.TELEGRAM_BOT_TOKEN;
+        if (!token) return res.status(500).json({ success: false, error: 'Missing TELEGRAM_BOT_TOKEN' });
+        const infoRes = await fetch(`${getBotApiBase()}/bot${token}/getWebhookInfo`);
+        const infoJson = await infoRes.json();
+        return res.status(200).json({
+          success: Boolean(infoJson?.ok),
+          webhook: infoJson?.result
+            ? {
+                url: infoJson.result.url || '',
+                pending_update_count: infoJson.result.pending_update_count || 0,
+                last_error_message: infoJson.result.last_error_message || null,
+                last_error_date: infoJson.result.last_error_date || null,
+              }
+            : null,
+        });
+      }
+
       const email = normalizeEmail(req.query.email || '');
       if (!email) {
         return res.status(400).json({ success: false, error: 'Valid Gmail / email is required.' });
@@ -68,6 +86,28 @@ export default async function handler(req, res) {
 
     if (req.method === 'POST') {
       const { action, email: rawEmail } = req.body || {};
+
+      if (action === 'register-webhook') {
+        const token = process.env.TELEGRAM_BOT_TOKEN;
+        if (!token) return res.status(500).json({ success: false, error: 'Missing TELEGRAM_BOT_TOKEN' });
+        const publicOrigin = (
+          process.env.APP_PUBLIC_URL ||
+          `https://${req.headers.host || 'uploader-zwsb.vercel.app'}`
+        )
+          .trim()
+          .replace(/\/+$/, '');
+        const webhookUrl = `${publicOrigin}/telegram-webhook`;
+        const setRes = await fetch(
+          `${getBotApiBase()}/bot${token}/setWebhook?url=${encodeURIComponent(webhookUrl)}&drop_pending_updates=false`
+        );
+        const setJson = await setRes.json();
+        return res.status(setJson?.ok ? 200 : 500).json({
+          success: Boolean(setJson?.ok),
+          webhookUrl,
+          telegram: setJson,
+        });
+      }
+
       const email = normalizeEmail(rawEmail || '');
       if (!email) {
         return res.status(400).json({ success: false, error: 'Valid email is required.' });
