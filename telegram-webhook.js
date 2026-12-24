@@ -25,9 +25,9 @@ function getPublicOrigin(req) {
   }
   const hostOrigin = req?.headers?.host
     ? `${req.headers['x-forwarded-proto'] || 'https'}://${req.headers.host}`
-    : 'https://api-brainaxe.vercel.app';
+    : 'https://uploader-zwsb.vercel.app';
   return /workers\.dev|r2\.dev|cloudflare/i.test(hostOrigin)
-    ? 'https://api-brainaxe.vercel.app'
+    ? 'https://uploader-zwsb.vercel.app'
     : hostOrigin;
 }
 

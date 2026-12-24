@@ -8,7 +8,7 @@
  * - /image?path=...        -> Legacy Telegram image CDN proxy
  *
  * Worker Environment Variables / Bindings:
- * - BACKEND_ORIGIN (e.g. https://api-brainaxe.vercel.app)
+ * - BACKEND_ORIGIN (e.g. https://uploader-zwsb.vercel.app)
  * - TELEGRAM_BOT_TOKEN (for legacy /stream & /image)
  * - R2_BUCKET (optional Cloudflare R2 Bucket binding)
  */
@@ -35,7 +35,7 @@ export default {
     if (watchMatch || downloadMatch) {
       const fileId = decodeURIComponent((watchMatch || downloadMatch)[1]);
       const mode = watchMatch ? 'watch' : 'download';
-      const backendOrigin = (env.BACKEND_ORIGIN || 'https://api-brainaxe.vercel.app').replace(/\/+$/, '');
+      const backendOrigin = (env.BACKEND_ORIGIN || 'https://uploader-zwsb.vercel.app').replace(/\/+$/, '');
       const rangeHeader = request.headers.get('Range');
 
       // Optional direct R2 binding fast-path if R2_BUCKET is bound to this Worker
