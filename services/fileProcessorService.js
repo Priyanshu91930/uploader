@@ -27,13 +27,16 @@ export async function indexTelegramFileRecord({
 }) {
   const cleanOwnerEmail = ownerEmail ? String(ownerEmail).trim().toLowerCase() : null;
 
-  // Duplicate check scoped per-user (ownerEmail) so different users stay completely isolated
+  // Duplicate check scoped per-user (ownerEmail or guest telegram ID)
   const idMatch = telegramFileUniqueId
     ? { $or: [{ telegramFileUniqueId }, { telegramFileId }] }
     : { telegramFileId };
   const dupQuery = {
     ...idMatch,
     ownerEmail: cleanOwnerEmail,
+    ...(!cleanOwnerEmail && uploadedByTelegramId
+      ? { uploadedByTelegramId: String(uploadedByTelegramId) }
+      : {}),
     status: { $ne: 'deleted' },
   };
 

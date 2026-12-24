@@ -17,6 +17,8 @@ import { indexTelegramFileRecord } from './services/fileProcessorService.js';
 
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const CLOUDFLARE_STREAM_URL = process.env.CLOUDFLARE_STREAM_URL || 'https://linkwala.priyanshusolanki62.workers.dev';
+// Toggle true (or set REQUIRE_GMAIL_CONNECT=true in env) to re-enable mandatory Gmail + 1-min OTP check
+const REQUIRE_GMAIL_CONNECT = process.env.REQUIRE_GMAIL_CONNECT === 'true';
 
 function getPublicOrigin(req) {
   const configured = (process.env.APP_PUBLIC_URL || '').trim().replace(/\/+$/, '');
@@ -287,6 +289,18 @@ export default async function handler(req, res) {
           ? await User.findOne({ telegramUserId: senderId }).lean()
           : null;
 
+        if (!REQUIRE_GMAIL_CONNECT && !text.startsWith('/connect')) {
+          await sendTelegramMessage(
+            chatId,
+            `👋 <b>Welcome to LinkWala Uploader Bot!</b>\n\n` +
+              `📤 Mujhe koi bhi <b>video, photo, PDF, APK, ZIP ya document</b> bhejein — ` +
+              `main use save karke aapko direct <b>LinkWala Share Link</b> de dunga!\n\n` +
+              `• /myfiles — Aapki saved files dekhne ke liye` +
+              (existingUser?.email ? `\n✅ <i>Linked Gmail: ${existingUser.email}</i>` : '')
+          );
+          return res.status(200).json({ status: 'Handled /start open mode' });
+        }
+
         if (existingUser?.email && !text.startsWith('/connect')) {
           await sendTelegramMessage(
             chatId,
@@ -335,22 +349,25 @@ export default async function handler(req, res) {
 
       if (text.startsWith('/myfiles')) {
         const linked = senderId ? await User.findOne({ telegramUserId: senderId }).lean() : null;
-        if (!linked?.email) {
+        if (REQUIRE_GMAIL_CONNECT && !linked?.email) {
           await sendTelegramMessage(
             chatId,
             `🔒 Pehle apna Gmail connect karein! <b>LinkWala App → Settings → Connect to Telegram</b> se Gmail + 1-min code bhejein.`
           );
           return res.status(200).json({ status: 'Unlinked /myfiles' });
         }
-        const recent = await File.find({ ownerEmail: linked.email, status: 'active' })
+        const myFilesFilter = linked?.email
+          ? { ownerEmail: linked.email, status: 'active' }
+          : { uploadedByTelegramId: senderId, status: 'active' };
+        const recent = await File.find(myFilesFilter)
           .sort({ createdAt: -1 })
           .limit(5)
           .lean();
-        const totalCount = await File.countDocuments({ ownerEmail: linked.email, status: 'active' });
+        const totalCount = await File.countDocuments(myFilesFilter);
         if (recent.length === 0) {
           await sendTelegramMessage(
             chatId,
-            `📂 <b>${linked.email}</b> par abhi koi file upload nahi hui hai. Mujhe koi bhi file bhejein!`
+            `📂 Abhi koi file upload nahi hui hai. Mujhe koi bhi video ya file bhejein!`
           );
           return res.status(200).json({ status: 'Empty /myfiles' });
         }
@@ -422,7 +439,9 @@ export default async function handler(req, res) {
       if (!text.startsWith('/stats')) {
         await sendTelegramMessage(
           chatId,
-          `ℹ️ Connect karne ke liye <b>LinkWala App → Settings → Connect to Telegram</b> se Gmail aur 6-digit code aise bhejein:\n<code>your@gmail.com 123456</code>\n\nYa connected hone ke baad seedha file/video bhejein!`
+          REQUIRE_GMAIL_CONNECT
+            ? `ℹ️ Connect karne ke liye <b>LinkWala App → Settings → Connect to Telegram</b> se Gmail aur 6-digit code aise bhejein:\n<code>your@gmail.com 123456</code>\n\nYa connected hone ke baad seedha file/video bhejein!`
+            : `📤 Share link paane ke liye mujhe seedha koi bhi <b>video, photo, PDF, APK, ZIP ya document</b> bhejein!`
         );
         return res.status(200).json({ status: 'Private text hint sent' });
       }
@@ -454,7 +473,7 @@ export default async function handler(req, res) {
         : null;
       const isAdmin = isAuthorizedTelegramAdmin(senderId);
 
-      if (!connectedUser?.email && !isAdmin) {
+      if (REQUIRE_GMAIL_CONNECT && !connectedUser?.email && !isAdmin) {
         await sendTelegramMessage(
           chatId,
           `🔒 <b>Account Not Connected</b>\n\n` +
