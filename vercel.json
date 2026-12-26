@@ -24,6 +24,14 @@
       "dest": "/api-telegram-connect.js"
     },
     {
+      "src": "/\\.well-known/assetlinks\\.json",
+      "dest": "/index.js?wellKnown=assetlinks"
+    },
+    {
+      "src": "/app/([^/]+)",
+      "dest": "/watch.js?fileId=$1"
+    },
+    {
       "src": "/s/([^/]+)",
       "dest": "/watch.js?fileId=$1"
     },

@@ -4,7 +4,7 @@ import { fetchTelegramFileStream } from './telegramStorageService.js';
 import { getR2Config, uploadObjectToR2 } from './cloudflareR2Service.js';
 
 export function generateUniqueFileId() {
-  return `lw_${crypto.randomBytes(8).toString('hex')}`;
+  return crypto.randomBytes(6).toString('hex');
 }
 
 /**
