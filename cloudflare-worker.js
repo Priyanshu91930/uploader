@@ -100,9 +100,16 @@ export default {
         }
       }
 
-      // Direct Telegram -> Cloudflare Edge streaming (0 bytes video bandwidth on Vercel!)
+      // Direct Telegram / MTProto -> Cloudflare Edge streaming (0 bytes video bandwidth on Vercel!)
       const workerSecret = await resolveWorkerSecret(env);
-      if (env.TELEGRAM_BOT_TOKEN && workerSecret) {
+      if (!env.TELEGRAM_BOT_TOKEN) {
+        return new Response(
+          JSON.stringify({ success: false, error: 'TELEGRAM_BOT_TOKEN missing in Cloudflare Worker Variables' }),
+          { status: 500, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } }
+        );
+      }
+
+      if (workerSecret) {
         try {
           const resolveRes = await fetch(
             `${backendOrigin}/api/files/${encodeURIComponent(fileId)}/resolve`,
@@ -140,6 +147,10 @@ export default {
                   headers: outHeaders,
                 });
               }
+              return new Response(
+                JSON.stringify({ success: false, error: `MTProto streamer returned ${hfRes.status}` }),
+                { status: hfRes.status || 502, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } }
+              );
             }
 
             if (info?.telegramFileId) {
@@ -184,31 +195,25 @@ export default {
                 });
               }
             }
+          } else {
+            return new Response(
+              JSON.stringify({ success: false, error: `Backend resolve failed (${resolveRes.status})` }),
+              { status: resolveRes.status, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } }
+            );
           }
         } catch (directErr) {
-          // Fall back to backend delivery endpoint if needed
+          return new Response(
+            JSON.stringify({ success: false, error: directErr?.message || 'Direct stream failed' }),
+            { status: 502, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } }
+          );
         }
       }
 
-      // Fallback proxy through backend delivery endpoint
-      const targetUrl = `${backendOrigin}/${mode}/${encodeURIComponent(fileId)}${url.search}`;
-      const fwdHeaders = new Headers();
-      if (rangeHeader) fwdHeaders.set('Range', rangeHeader);
-
-      const upstream = await fetch(targetUrl, {
-        method: request.method,
-        headers: fwdHeaders,
-      });
-
-      const respHeaders = new Headers(upstream.headers);
-      respHeaders.set('Access-Control-Allow-Origin', '*');
-      respHeaders.set('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges, Content-Disposition');
-
-      return new Response(upstream.body, {
-        status: upstream.status,
-        statusText: upstream.statusText,
-        headers: respHeaders,
-      });
+      // Never fall back to Vercel media proxy so Vercel bandwidth stays 0
+      return new Response(
+        JSON.stringify({ success: false, error: 'Media unavailable via Cloudflare/MTProto (Vercel fallback disabled).' }),
+        { status: 502, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } }
+      );
     }
 
     // 2. Legacy /stream and /image endpoints (preserved)
