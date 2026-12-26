@@ -1,5 +1,7 @@
-const DEFAULT_SHA256 =
-  'FA:C6:17:45:DC:09:03:78:6F:B9:ED:E6:2A:96:2B:39:9F:73:48:F0:BB:6F:89:9B:83:32:66:75:91:03:3B:9C';
+const DEFAULT_SHA256 = [
+  'FA:C6:17:45:DC:09:03:78:6F:B9:ED:E6:2A:96:2B:39:9F:73:48:F0:BB:6F:89:9B:83:32:66:75:91:03:3B:9C',
+  '2F:1A:38:FF:80:67:B8:D4:1C:21:7E:30:10:FD:FE:B7:EE:11:D5:51:95:18:F1:D8:F1:9E:50:D7:52:67:27:13',
+].join(',');
 
 export default function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
