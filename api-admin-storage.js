@@ -3,7 +3,7 @@ import File from './models/File.js';
 import User from './models/User.js';
 import PayoutRequest from './models/PayoutRequest.js';
 import WalletTransaction from './models/WalletTransaction.js';
-import { setCorsHeaders, verifyAdminAuth } from './lib/security.js';
+import { setCorsHeaders, verifyAdminAccess } from './lib/security.js';
 import { getTelegramStorageHealth, resolveFreshTelegramDownloadUrl } from './services/telegramStorageService.js';
 import { getR2Health } from './services/cloudflareR2Service.js';
 import { mirrorFileDocToR2 } from './services/fileProcessorService.js';
@@ -11,15 +11,155 @@ import { mirrorFileDocToR2 } from './services/fileProcessorService.js';
 export default async function handler(req, res) {
   setCorsHeaders(res, req);
   if (req.method === 'OPTIONS') return res.status(200).end();
-
-  const auth = verifyAdminAuth(req);
-  if (!auth.authorized) {
-    return res.status(auth.status).json({ success: false, error: auth.error });
-  }
+  res.setHeader('Cache-Control', 'no-store');
 
   try {
     await connectDB();
+
+    const auth = await verifyAdminAccess(req, User);
+    if (!auth.authorized) {
+      return res.status(auth.status).json({ success: false, error: auth.error });
+    }
+
     const action = req.query.action || '';
+
+    // GET /api/admin/storage/overview (Full owner dashboard: stats, users, files, payouts + telegram usernames)
+    if (req.method === 'GET' && action === 'overview') {
+      const [users, files, payouts, fileByOwnerAgg, globalFileAgg] = await Promise.all([
+        User.find({}).sort({ totalEarnedUsd: -1, createdAt: -1 }).limit(200).lean(),
+        File.find({ status: { $ne: 'deleted' } }).sort({ createdAt: -1 }).limit(100).lean(),
+        PayoutRequest.find({}).sort({ createdAt: -1 }).limit(100).lean(),
+        File.aggregate([
+          { $match: { status: 'active', ownerEmail: { $ne: null } } },
+          {
+            $group: {
+              _id: '$ownerEmail',
+              fileCount: { $sum: 1 },
+              qualifiedViews: { $sum: '$qualifiedViews' },
+              downloadsCount: { $sum: '$downloadsCount' },
+              storageBytes: { $sum: '$fileSize' },
+            },
+          },
+        ]),
+        File.aggregate([
+          { $match: { status: { $ne: 'deleted' } } },
+          {
+            $group: {
+              _id: null,
+              totalFiles: { $sum: 1 },
+              totalViews: { $sum: '$viewsCount' },
+              qualifiedViews: { $sum: '$qualifiedViews' },
+              totalDownloads: { $sum: '$downloadsCount' },
+              totalStorageBytes: { $sum: '$fileSize' },
+              totalFileEarnedUsd: { $sum: '$earnedUsd' },
+            },
+          },
+        ]),
+      ]);
+
+      const userByEmail = new Map();
+      const statsByOwner = new Map();
+      fileByOwnerAgg.forEach((row) => statsByOwner.set(String(row._id).toLowerCase(), row));
+
+      let telegramConnectedUsers = 0;
+      let totalWalletAvailableUsd = 0;
+      let totalPendingBalanceUsd = 0;
+      let totalEarnedAllUsersUsd = 0;
+      let totalWithdrawnAllUsersUsd = 0;
+
+      const userDtos = users.map((u) => {
+        const emailKey = u.email ? String(u.email).toLowerCase() : '';
+        if (emailKey) userByEmail.set(emailKey, u);
+        if (u.telegramUserId) telegramConnectedUsers++;
+        totalWalletAvailableUsd += Number(u.walletBalanceUsd || 0);
+        totalPendingBalanceUsd += Number(u.walletPendingUsd || 0);
+        totalEarnedAllUsersUsd += Number(u.totalEarnedUsd || 0);
+        totalWithdrawnAllUsersUsd += Number(u.totalWithdrawnUsd || 0);
+
+        const fStat = statsByOwner.get(emailKey) || {};
+        return {
+          id: String(u._id),
+          email: u.email || null,
+          name: u.name || (u.email ? u.email.split('@')[0] : 'Guest'),
+          telegramUserId: u.telegramUserId || null,
+          telegramUsername: u.telegramUsername ? `@${String(u.telegramUsername).replace(/^@/, '')}` : null,
+          telegramConnected: Boolean(u.telegramUserId),
+          fileCount: fStat.fileCount || 0,
+          qualifiedViews: fStat.qualifiedViews || 0,
+          downloadsCount: fStat.downloadsCount || 0,
+          storageBytes: fStat.storageBytes || 0,
+          walletBalanceUsd: Number((u.walletBalanceUsd || 0).toFixed(2)),
+          walletPendingUsd: Number((u.walletPendingUsd || 0).toFixed(2)),
+          totalEarnedUsd: Number((u.totalEarnedUsd || 0).toFixed(2)),
+          totalWithdrawnUsd: Number((u.totalWithdrawnUsd || 0).toFixed(2)),
+          payoutMethod: u.payoutMethod || 'upi',
+          upiId: u.upiId || '',
+          paypalEmail: u.paypalEmail || '',
+          createdAt: u.createdAt,
+        };
+      });
+
+      const fileDtos = files.map((d) => {
+        const ownerDoc = d.ownerEmail ? userByEmail.get(String(d.ownerEmail).toLowerCase()) : null;
+        const tgRaw = d.ownerTelegramUsername || ownerDoc?.telegramUsername || '';
+        return {
+          fileId: d.fileId,
+          fileName: d.fileName,
+          fileSize: d.fileSize || 0,
+          fileType: d.fileType,
+          ownerEmail: d.ownerEmail || null,
+          ownerTelegramUsername: tgRaw ? `@${String(tgRaw).replace(/^@/, '')}` : null,
+          qualifiedViews: d.qualifiedViews || 0,
+          downloadsCount: d.downloadsCount || 0,
+          earnedUsd: Number((d.earnedUsd || 0).toFixed(4)),
+          status: d.status,
+          createdAt: d.createdAt,
+        };
+      });
+
+      const payoutDtos = payouts.map((p) => {
+        const ownerDoc = p.userEmail ? userByEmail.get(String(p.userEmail).toLowerCase()) : null;
+        return {
+          id: String(p._id),
+          userEmail: p.userEmail,
+          telegramUsername: ownerDoc?.telegramUsername
+            ? `@${String(ownerDoc.telegramUsername).replace(/^@/, '')}`
+            : null,
+          telegramUserId: p.telegramUserId || ownerDoc?.telegramUserId || null,
+          amountUsd: Number((p.amountUsd || 0).toFixed(2)),
+          payoutMethod: p.payoutMethod || 'upi',
+          payoutTarget: p.payoutTarget || '',
+          status: p.status,
+          adminNote: p.adminNote || '',
+          createdAt: p.createdAt,
+          processedAt: p.processedAt || null,
+        };
+      });
+
+      const gAgg = globalFileAgg[0] || {};
+      const pendingPayoutsCount = payouts.filter((p) => p.status === 'pending').length;
+
+      return res.status(200).json({
+        success: true,
+        summary: {
+          totalUsers: users.length,
+          telegramConnectedUsers,
+          totalFiles: gAgg.totalFiles || 0,
+          totalViews: gAgg.totalViews || 0,
+          qualifiedViews: gAgg.qualifiedViews || 0,
+          totalDownloads: gAgg.totalDownloads || 0,
+          totalStorageBytes: gAgg.totalStorageBytes || 0,
+          totalEarnedUsd: Number(totalEarnedAllUsersUsd.toFixed(2)),
+          totalWalletAvailableUsd: Number(totalWalletAvailableUsd.toFixed(2)),
+          totalPendingBalanceUsd: Number(totalPendingBalanceUsd.toFixed(2)),
+          totalWithdrawnUsd: Number(totalWithdrawnAllUsersUsd.toFixed(2)),
+          pendingPayoutsCount,
+        },
+        users: userDtos,
+        files: fileDtos,
+        payouts: payoutDtos,
+      });
+    }
 
     // GET /api/admin/storage/stats
     if (req.method === 'GET' && action === 'stats') {
