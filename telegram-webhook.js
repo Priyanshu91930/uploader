@@ -438,10 +438,14 @@ export default async function handler(req, res) {
         }
 
         if (existingUser?.email && !text.startsWith('/connect')) {
+          const tgNameDisplay = existingUser.telegramUsername
+            ? `@${escapeHtml(existingUser.telegramUsername)}`
+            : escapeHtml(message.from?.username ? `@${message.from.username}` : senderId);
           await sendTelegramMessage(
             chatId,
             `👋 <b>Welcome back to LinkWala Creator Bot!</b>\n\n` +
               `✅ <b>Connected Gmail:</b> <code>${escapeHtml(existingUser.email)}</code>\n` +
+              `👤 <b>Connected Telegram:</b> ${tgNameDisplay}\n` +
               `💵 <b>Wallet Balance:</b> $${Number(existingUser.walletBalanceUsd || 0).toFixed(2)}\n\n` +
               `📤 Send me any video or file — I will save it to your account and generate a share link.\n\n` +
               `• /myfiles — Saved files, views & downloads\n` +
@@ -555,7 +559,8 @@ export default async function handler(req, res) {
         await sendTelegramMessage(
           chatId,
           `💵 <b>LinkWala Creator Dashboard (USD)</b>\n\n` +
-            `📧 <b>Account:</b> ${linked.email}\n` +
+            `✅ <b>Gmail Connected:</b> <code>${escapeHtml(linked.email)}</code>\n` +
+            `👤 <b>Telegram Connected:</b> ${linked.telegramUsername ? `@${escapeHtml(linked.telegramUsername)}` : escapeHtml(senderId)}\n` +
             `📁 <b>Files:</b> ${t.totalFiles || 0}\n` +
             `👁 <b>Qualified Views (24h unique):</b> ${t.qualified || 0}\n` +
             `⬇️ <b>Downloads:</b> ${t.downloads || 0}\n` +
