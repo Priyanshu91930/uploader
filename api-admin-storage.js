@@ -1,12 +1,15 @@
 import { connectDB } from './config/db.js';
 import File from './models/File.js';
+import User from './models/User.js';
+import PayoutRequest from './models/PayoutRequest.js';
+import WalletTransaction from './models/WalletTransaction.js';
 import { setCorsHeaders, verifyAdminAuth } from './lib/security.js';
 import { getTelegramStorageHealth, resolveFreshTelegramDownloadUrl } from './services/telegramStorageService.js';
 import { getR2Health } from './services/cloudflareR2Service.js';
 import { mirrorFileDocToR2 } from './services/fileProcessorService.js';
 
 export default async function handler(req, res) {
-  setCorsHeaders(res);
+  setCorsHeaders(res, req);
   if (req.method === 'OPTIONS') return res.status(200).end();
 
   const auth = verifyAdminAuth(req);
@@ -97,6 +100,11 @@ export default async function handler(req, res) {
           fileSize: d.fileSize,
           mimeType: d.mimeType,
           fileType: d.fileType,
+          ownerEmail: d.ownerEmail || null,
+          uploadedByTelegramId: d.uploadedByTelegramId || null,
+          qualifiedViews: d.qualifiedViews || 0,
+          downloadsCount: d.downloadsCount || 0,
+          earnedUsd: Number((d.earnedUsd || 0).toFixed(4)),
           telegramMessageId: d.telegramMessageId,
           status: d.status,
           r2Mirrored: Boolean(d.r2Mirrored),
@@ -143,6 +151,71 @@ export default async function handler(req, res) {
         await doc.save();
         return res.status(500).json({ success: false, error: retryErr.message });
       }
+    }
+
+    // GET /api/admin/storage/payouts
+    if (req.method === 'GET' && action === 'payouts') {
+      const list = await PayoutRequest.find({}).sort({ createdAt: -1 }).limit(50).lean();
+      return res.status(200).json({ success: true, data: list });
+    }
+
+    // POST /api/admin/storage/payouts (approve / paid / reject with atomic refund)
+    if (req.method === 'POST' && action === 'payouts') {
+      const { payoutId, status: nextStatus, adminNote = '' } = req.body || {};
+      if (!payoutId || !['approved', 'paid', 'rejected'].includes(nextStatus)) {
+        return res.status(400).json({ success: false, error: 'payoutId and valid status required.' });
+      }
+      const existing = await PayoutRequest.findById(payoutId);
+      if (!existing) return res.status(404).json({ success: false, error: 'Payout not found.' });
+      if (existing.status === 'paid' || existing.status === 'rejected') {
+        return res.status(400).json({ success: false, error: `Payout already ${existing.status}.` });
+      }
+
+      if (nextStatus === 'rejected') {
+        const refundedUser = await User.findOneAndUpdate(
+          { email: existing.userEmail },
+          {
+            $inc: {
+              walletBalanceUsd: existing.amountUsd || 0,
+              walletPendingUsd: -(existing.amountUsd || 0),
+            },
+          },
+          { new: true }
+        ).lean();
+        await WalletTransaction.create({
+          userEmail: existing.userEmail,
+          type: 'withdrawal_refund',
+          amountUsd: existing.amountUsd || 0,
+          balanceAfterUsd: Number((refundedUser?.walletBalanceUsd || 0).toFixed(2)),
+          payoutId: String(existing._id),
+          note: adminNote || 'Withdrawal rejected & refunded',
+        }).catch(() => {});
+      } else if (nextStatus === 'paid') {
+        const paidUser = await User.findOneAndUpdate(
+          { email: existing.userEmail },
+          {
+            $inc: {
+              totalWithdrawnUsd: existing.amountUsd || 0,
+              walletPendingUsd: -(existing.amountUsd || 0),
+            },
+          },
+          { new: true }
+        ).lean();
+        await WalletTransaction.create({
+          userEmail: existing.userEmail,
+          type: 'withdrawal_paid',
+          amountUsd: -(existing.amountUsd || 0),
+          balanceAfterUsd: Number((paidUser?.walletBalanceUsd || 0).toFixed(2)),
+          payoutId: String(existing._id),
+          note: adminNote || 'Withdrawal paid by admin',
+        }).catch(() => {});
+      }
+
+      existing.status = nextStatus;
+      existing.adminNote = String(adminNote || '');
+      existing.processedAt = new Date();
+      await existing.save();
+      return res.status(200).json({ success: true, payout: existing });
     }
 
     return res.status(400).json({ success: false, error: 'Invalid admin storage action.' });

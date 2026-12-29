@@ -64,7 +64,7 @@ function parseMultipartBuffer(buffer, contentType) {
 }
 
 export default async function handler(req, res) {
-  setCorsHeaders(res);
+  setCorsHeaders(res, req);
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).json({ success: false, error: 'Method Not Allowed' });
 
@@ -88,12 +88,13 @@ export default async function handler(req, res) {
       }
 
       for (const f of files) {
-        const fileType = classifyFileType(f.fileName, f.mimeType);
+        const cleanName = String(f.fileName || 'file').replace(/[/\\]/g, '_').slice(0, 240);
+        const fileType = classifyFileType(cleanName, f.mimeType);
         const tgMeta = await uploadBufferToStorageChannel(f.buffer, {
-          fileName: f.fileName,
+          fileName: cleanName,
           mimeType: f.mimeType,
           fileType,
-          caption: fields.caption || f.fileName,
+          caption: fields.caption || cleanName,
         });
 
         const { file, isDuplicate } = await indexTelegramFileRecord({

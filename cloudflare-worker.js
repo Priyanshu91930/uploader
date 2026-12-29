@@ -1,30 +1,13 @@
 const DEFAULT_BACKEND_ORIGIN = 'https://uploader-zwsb.vercel.app';
-const DEFAULT_BOT_TOKEN = '9101429365:AAFo0XZSMgnJP4TQyep8ofKfoSWNOkZK12w';
-const DEFAULT_WORKER_SECRET = '805fab271d2409175232644065f8981fdcb726b7b3cd3e126b2bf7d1cc9b4680';
-
-
-/**
- * Cloudflare Worker for High-Speed Telegram Video Streaming, Downloads & R2 Edge Delivery
- *
- * Supported Routes:
- * - /watch/:fileId         -> Video streaming with HTTP Range & Edge Cache
- * - /download/:fileId      -> Direct download with Content-Disposition & Range
- * - /stream?path=...       -> Legacy Telegram stream proxy
- * - /image?path=...        -> Legacy Telegram image CDN proxy
- *
- * Worker Environment Variables / Bindings:
- * - BACKEND_ORIGIN (e.g. https://uploader-zwsb.vercel.app)
- * - TELEGRAM_BOT_TOKEN (for legacy /stream & /image)
- * - R2_BUCKET (optional Cloudflare R2 Bucket binding)
- */
-
+// Configure TELEGRAM_BOT_TOKEN and WORKER_SHARED_SECRET via Cloudflare Worker Secrets (`wrangler secret put`)
 async function resolveWorkerSecret(env) {
   if (env.WORKER_SHARED_SECRET) return env.WORKER_SHARED_SECRET;
-  if (!env.TELEGRAM_BOT_TOKEN) return '';
+  const botToken = env.TELEGRAM_BOT_TOKEN || '';
+  if (!botToken) return '';
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey(
     'raw',
-    enc.encode(env.TELEGRAM_BOT_TOKEN),
+    enc.encode(botToken),
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     ['sign']
@@ -57,7 +40,7 @@ export default {
     if (watchMatch || downloadMatch) {
       const fileId = decodeURIComponent((watchMatch || downloadMatch)[1]);
       const mode = watchMatch ? 'watch' : 'download';
-      const backendOrigin = (env.BACKEND_ORIGIN || 'https://uploader-zwsb.vercel.app').replace(/\/+$/, '');
+      const backendOrigin = (env.BACKEND_ORIGIN || DEFAULT_BACKEND_ORIGIN).replace(/\/+$/, '');
       const rangeHeader = request.headers.get('Range');
 
       // Optional direct R2 binding fast-path if R2_BUCKET is bound to this Worker
@@ -101,8 +84,9 @@ export default {
       }
 
       // Direct Telegram / MTProto -> Cloudflare Edge streaming (0 bytes video bandwidth on Vercel!)
+      const botToken = env.TELEGRAM_BOT_TOKEN || '';
       const workerSecret = await resolveWorkerSecret(env);
-      if (!env.TELEGRAM_BOT_TOKEN) {
+      if (!botToken) {
         return new Response(
           JSON.stringify({ success: false, error: 'TELEGRAM_BOT_TOKEN missing in Cloudflare Worker Variables' }),
           { status: 500, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } }
@@ -156,7 +140,7 @@ export default {
             if (info?.telegramFileId) {
               const tgApiBase = (env.TELEGRAM_BOT_API_SERVER || 'https://api.telegram.org').replace(/\/+$/, '');
               const getFileRes = await fetch(
-                `${tgApiBase}/bot${env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${encodeURIComponent(info.telegramFileId)}`
+                `${tgApiBase}/bot${botToken}/getFile?file_id=${encodeURIComponent(info.telegramFileId)}`
               );
               const getFileData = await getFileRes.json();
 
@@ -164,7 +148,7 @@ export default {
                 const filePath = getFileData.result.file_path;
                 const tgFileUrl = filePath.startsWith('http')
                   ? filePath
-                  : `${tgApiBase}/file/bot${env.TELEGRAM_BOT_TOKEN}/${filePath}`;
+                  : `${tgApiBase}/file/bot${botToken}/${filePath}`;
 
                 const tgHeaders = new Headers();
                 if (rangeHeader) tgHeaders.set('Range', rangeHeader);
@@ -228,7 +212,7 @@ export default {
       return new Response('Missing "path" query parameter', { status: 400 });
     }
 
-    const botToken = env.TELEGRAM_BOT_TOKEN;
+    const botToken = env.TELEGRAM_BOT_TOKEN || '';
     if (!botToken) {
       return new Response('Server configuration error: TELEGRAM_BOT_TOKEN is missing', { status: 500 });
     }

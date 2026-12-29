@@ -1,11 +1,12 @@
+import { setCorsHeaders, verifyAdminAuth } from './lib/security.js';
+
 /**
- * Secure Serverless Configuration Endpoint for LinkWala
- * Serves bot token and storage parameters dynamically from Vercel Environment Variables
+ * Configuration Endpoint for LinkWala
+ * Public calls receive ONLY non-sensitive bridge readiness status & worker URL.
+ * Full Telegram config is restricted to authenticated admin calls.
  */
 export default function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  setCorsHeaders(res, req);
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
@@ -16,19 +17,23 @@ export default function handler(req, res) {
   }
 
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
-  if (!botToken) {
-    return res.status(500).json({
-      success: false,
-      error: 'TELEGRAM_BOT_TOKEN is not configured in Vercel environment variables',
+  const streamBaseUrl =
+    process.env.CLOUDFLARE_STREAM_URL || 'https://linkwala.solankipriyanshu94.workers.dev';
+
+  const adminCheck = verifyAdminAuth(req);
+  if (adminCheck.authorized) {
+    return res.status(200).json({
+      success: true,
+      bridgeReady: Boolean(botToken),
+      botToken: botToken || null,
+      dumpChatId: process.env.TELEGRAM_DUMP_CHAT_ID || process.env.TELEGRAM_CHANNEL_ID || null,
+      streamBaseUrl,
     });
   }
 
   return res.status(200).json({
     success: true,
-    botToken: botToken,
-    dumpChatId: process.env.TELEGRAM_DUMP_CHAT_ID || process.env.TELEGRAM_CHANNEL_ID || '-1006002897037',
-    streamBaseUrl:
-      process.env.CLOUDFLARE_STREAM_URL || 'https://linkwala.solankipriyanshu94.workers.dev',
+    bridgeReady: Boolean(botToken),
+    streamBaseUrl,
   });
 }
-

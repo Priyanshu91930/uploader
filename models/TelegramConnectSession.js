@@ -8,6 +8,11 @@ const TelegramConnectSessionSchema = new mongoose.Schema(
       unique: true,
       index: true,
     },
+    startToken: {
+      type: String,
+      default: null,
+      index: true,
+    },
     pendingEmail: {
       type: String,
       required: true,

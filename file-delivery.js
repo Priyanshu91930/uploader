@@ -14,7 +14,7 @@ import { fetchObjectFromR2, getR2Config } from './services/cloudflareR2Service.j
  *   GET /api/files/:fileId/download
  */
 export default async function handler(req, res) {
-  setCorsHeaders(res);
+  setCorsHeaders(res, req);
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     return res.status(405).json({ success: false, error: 'Method Not Allowed' });

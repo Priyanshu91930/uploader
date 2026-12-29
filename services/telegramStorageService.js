@@ -143,18 +143,23 @@ export function extractTelegramMediaMeta(message) {
 /**
  * Copy a received message cleanly (without forward header) into the private storage channel
  */
-export async function copyFileToStorageChannel(fromChatId, messageId) {
+export async function copyFileToStorageChannel(fromChatId, messageId, caption = '') {
   const { botToken, channelId } = getTelegramCredentials();
   const base = getBotApiBase();
+
+  const payload = {
+    chat_id: channelId,
+    from_chat_id: fromChatId,
+    message_id: messageId,
+  };
+  if (caption) {
+    payload.caption = String(caption).slice(0, 1000);
+  }
 
   const res = await fetch(`${base}/bot${botToken}/copyMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      chat_id: channelId,
-      from_chat_id: fromChatId,
-      message_id: messageId,
-    }),
+    body: JSON.stringify(payload),
   });
 
   const data = await res.json();

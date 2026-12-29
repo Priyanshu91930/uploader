@@ -2,6 +2,8 @@
   "version": 2,
   "builds": [
     { "src": "api-admin-storage.js", "use": "@vercel/node" },
+    { "src": "api-auth.js", "use": "@vercel/node" },
+    { "src": "api-creator.js", "use": "@vercel/node" },
     { "src": "api-files.js", "use": "@vercel/node" },
     { "src": "api-telegram-connect.js", "use": "@vercel/node" },
     { "src": "api-telegram-upload.js", "use": "@vercel/node" },
@@ -56,12 +58,24 @@
       "dest": "/api-files.js?fileId=$1&action=resolve"
     },
     {
+      "src": "/api/files/([^/]+)/track",
+      "dest": "/api-files.js?fileId=$1&action=track"
+    },
+    {
       "src": "/api/files/([^/]+)",
       "dest": "/api-files.js?fileId=$1"
     },
     {
       "src": "/api/files",
       "dest": "/api-files.js"
+    },
+    {
+      "src": "/api/auth/([^/]+)",
+      "dest": "/api-auth.js?action=$1"
+    },
+    {
+      "src": "/api/creator/([^/]+)",
+      "dest": "/api-creator.js?action=$1"
     },
     {
       "src": "/api/admin/storage/([^/]+)",

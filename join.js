@@ -1,15 +1,17 @@
+import { escapeHtml, setSecurityHeaders } from './lib/security.js';
+
 /**
  * Smart Universal Redirect Handler
- * Opens LinkWala app directly with code!
+ * Opens LinkWala app directly with sanitized code!
  */
 export default function handler(req, res) {
-  const { code = 'VIRAL' } = req.query;
-  const normalizedCode = encodeURIComponent(code.trim().toUpperCase());
+  setSecurityHeaders(res);
+  const rawCode = String(req.query?.code || 'VIRAL').trim().toUpperCase();
+  const cleanCode = /^[A-Z0-9_-]{1,32}$/.test(rawCode) ? rawCode : 'VIRAL';
+  const normalizedCode = encodeURIComponent(cleanCode);
+  const safeCodeHtml = escapeHtml(cleanCode);
 
-  // Direct Scheme URL
   const appSchemeUrl = `linkwala://join?code=${normalizedCode}`;
-  
-  // Standard Android Chrome Intent format
   const intentUrl = `intent://join?code=${normalizedCode}#Intent;scheme=linkwala;package=com.linkwala.official;end`;
 
   const html = `<!DOCTYPE html>
@@ -69,13 +71,12 @@ export default function handler(req, res) {
     }
   </style>
   <script>
+    var INTENT_URL = ${JSON.stringify(intentUrl)};
+    var SCHEME_URL = ${JSON.stringify(appSchemeUrl)};
     function triggerApp() {
-      // Try Intent first (Chrome on Android)
-      window.location.href = "${intentUrl}";
-      
-      // Fallback to direct scheme
+      window.location.href = INTENT_URL;
       setTimeout(function() {
-        window.location.href = "${appSchemeUrl}";
+        window.location.href = SCHEME_URL;
       }, 500);
     }
     window.onload = triggerApp;
@@ -85,13 +86,13 @@ export default function handler(req, res) {
   <div class="card">
     <h2>🚀 Launching LinkWala...</h2>
     <p>Unlocking channel with code:</p>
-    <div class="code-badge">${code.toUpperCase()}</div>
+    <div class="code-badge">${safeCodeHtml}</div>
     <br/>
-    <a href="${intentUrl}" class="btn" onclick="triggerApp()">Tap to Open LinkWala</a>
+    <a href="${escapeHtml(intentUrl)}" class="btn" onclick="triggerApp(); return false;">Tap to Open LinkWala</a>
   </div>
 </body>
 </html>`;
 
-  res.setHeader('Content-Type', 'text/html');
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
   return res.status(200).send(html);
 }

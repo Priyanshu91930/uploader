@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { connectDB } from './config/db.js';
 import Video from './models/Video.js';
 import User from './models/User.js';
@@ -8,17 +9,19 @@ import {
   normalizeEmail,
   verifyConnectCode,
   toPublicFileDto,
+  escapeHtml,
 } from './lib/security.js';
 import {
   copyFileToStorageChannel,
   extractTelegramMediaMeta,
 } from './services/telegramStorageService.js';
 import { indexTelegramFileRecord } from './services/fileProcessorService.js';
+import { getRewardConfig, createWithdrawalRequest } from './services/rewardService.js';
 
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const CLOUDFLARE_STREAM_URL = process.env.CLOUDFLARE_STREAM_URL || 'https://linkwala.solankipriyanshu94.workers.dev';
-// Toggle true (or set REQUIRE_GMAIL_CONNECT=true in env) to re-enable mandatory Gmail + 1-min OTP check
-const REQUIRE_GMAIL_CONNECT = process.env.REQUIRE_GMAIL_CONNECT === 'true';
+// Multi-user account linking enabled by default (set REQUIRE_GMAIL_CONNECT=false to allow anonymous uploads)
+const REQUIRE_GMAIL_CONNECT = process.env.REQUIRE_GMAIL_CONNECT !== 'false';
 
 function getPublicOrigin(req) {
   const configured = (process.env.APP_PUBLIC_URL || '').trim().replace(/\/+$/, '');
@@ -225,6 +228,17 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Method Not Allowed' });
   }
 
+  // Verify Telegram Webhook Secret Token when configured
+  const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+  if (expectedSecret) {
+    const reqSecret = String(req.headers['x-telegram-bot-api-secret-token'] || '');
+    const a = Buffer.from(reqSecret, 'utf8');
+    const b = Buffer.from(String(expectedSecret), 'utf8');
+    if (!reqSecret || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return res.status(401).json({ error: 'Unauthorized webhook request.' });
+    }
+  }
+
   try {
     const update = req.body;
 
@@ -243,6 +257,9 @@ export default async function handler(req, res) {
     const dedupeKey = `${message.chat.id}_${message.message_id}`;
     if (processedMessages.has(dedupeKey)) {
       return res.status(200).json({ status: 'Ignored: Already processed message' });
+    }
+    if (processedMessages.size > 5000) {
+      processedMessages.clear();
     }
     processedMessages.add(dedupeKey);
     // Auto cleanup memory after 30 seconds
@@ -285,6 +302,39 @@ export default async function handler(req, res) {
       }
 
       if (text.startsWith('/start') || text.startsWith('/connect')) {
+        // 1-Tap deep link: "/start lw_xxxxxxxxxxxx"
+        const tokenMatch = text.match(/^\/start\s+(lw_[a-zA-Z0-9_-]{6,64})$/);
+        if (tokenMatch && senderId) {
+          const startToken = tokenMatch[1];
+          const tokSession = await TelegramConnectSession.findOne({
+            startToken,
+            expiresAt: { $gt: new Date() },
+          }).lean();
+
+          if (tokSession?.pendingEmail) {
+            await linkTelegramUserToEmail(tokSession.pendingEmail, message.from);
+            await TelegramConnectSession.deleteOne({ _id: tokSession._id }).catch(() => {});
+            await sendTelegramMessage(
+              chatId,
+              `✅ <b>Account Linked Instantly!</b>\n\n` +
+                `📧 <b>Gmail:</b> <code>${tokSession.pendingEmail}</code>\n\n` +
+                `Ab aap mujhe koi bhi <b>video, photo, PDF, APK, ZIP ya document</b> bhejein — har Qualified View & Download par aapke LinkWala wallet me reward judega!\n\n` +
+                `• /myfiles — Saved files & stats\n` +
+                `• /earnings — Wallet balance & views\n` +
+                `• /rates — USD payout rates (UPI & PayPal)\n` +
+                `• /withdraw <code>upi_or_paypal</code> — Payout request`
+            );
+            return res.status(200).json({ success: true, status: 'Connected via 1-tap token', email: tokSession.pendingEmail });
+          }
+
+          await sendTelegramMessage(
+            chatId,
+            `⏳ <b>Connect link expire ho gaya hai.</b>\n\n` +
+              `<b>LinkWala App → Settings → Connect to Telegram</b> se dobara <b>Connect</b> tap karein ya <code>your@gmail.com 123456</code> bhejein.`
+          );
+          return res.status(200).json({ status: 'Expired 1-tap token' });
+        }
+
         const existingUser = senderId
           ? await User.findOne({ telegramUserId: senderId }).lean()
           : null;
@@ -295,7 +345,8 @@ export default async function handler(req, res) {
             `👋 <b>Welcome to LinkWala Uploader Bot!</b>\n\n` +
               `📤 Mujhe koi bhi <b>video, photo, PDF, APK, ZIP ya document</b> bhejein — ` +
               `main use save karke aapko direct <b>LinkWala Share Link</b> de dunga!\n\n` +
-              `• /myfiles — Aapki saved files dekhne ke liye` +
+              `• /myfiles — Aapki saved files dekhne ke liye\n` +
+              `• /earnings — Views & wallet balance` +
               (existingUser?.email ? `\n✅ <i>Linked Gmail: ${existingUser.email}</i>` : '')
           );
           return res.status(200).json({ status: 'Handled /start open mode' });
@@ -304,10 +355,14 @@ export default async function handler(req, res) {
         if (existingUser?.email && !text.startsWith('/connect')) {
           await sendTelegramMessage(
             chatId,
-            `👋 <b>Welcome back to LinkWala Uploader Bot!</b>\n\n` +
-              `✅ <b>Connected Gmail:</b> <code>${existingUser.email}</code>\n\n` +
-              `📤 Koi bhi video ya file bhejein, main use save karke aapko LinkWala share link de dunga.\n\n` +
-              `• /myfiles — Aapki saved files dekhne ke liye\n` +
+            `👋 <b>Welcome back to LinkWala Creator Bot!</b>\n\n` +
+              `✅ <b>Connected Gmail:</b> <code>${existingUser.email}</code>\n` +
+              `💵 <b>Wallet Balance:</b> $${Number(existingUser.walletBalanceUsd || 0).toFixed(2)}\n\n` +
+              `📤 Koi bhi video ya file bhejein — main use aapke account me save karke share link dunga.\n\n` +
+              `• /myfiles — Saved files, views & downloads\n` +
+              `• /earnings — Wallet balance & USD stats\n` +
+              `• /rates — USD payout rates (UPI & PayPal)\n` +
+              `• /withdraw <code>upi_or_paypal</code> — Payout request\n` +
               `• /disconnect — Gmail unlink karne ke liye`
           );
           return res.status(200).json({ status: 'Handled /start connected' });
@@ -315,12 +370,11 @@ export default async function handler(req, res) {
 
         await sendTelegramMessage(
           chatId,
-          `👋 <b>Welcome to LinkWala Bot!</b>\n\n` +
-            `Apni files save karne aur share link paane ke liye pehle apna app Gmail connect karein:\n\n` +
+          `👋 <b>Welcome to LinkWala Creator Bot!</b>\n\n` +
+            `Apni files save karne aur har Qualified View par reward kamane ke liye pehle apna app Gmail connect karein:\n\n` +
             `1️⃣ <b>LinkWala App → Settings → Connect to Telegram</b> open karein\n` +
-            `2️⃣ Apna <b>Gmail</b> aur screen par dikhne wala <b>6-digit code</b> (jo har 1 min me change hota hai) yahan bhejein:\n\n` +
-            `<b>Format:</b> <code>your@gmail.com 123456</code>\n` +
-            `<i>(Ya pehle sirf apna Gmail bhejein, phir main code puchunga!)</i>`
+            `2️⃣ <b>1-Tap Connect</b> dabayein ya apna <b>Gmail + 6-digit code</b> bhejein:\n` +
+            `<code>your@gmail.com 123456</code>`
         );
         return res.status(200).json({ status: 'Handled /start or /connect' });
       }
@@ -342,7 +396,7 @@ export default async function handler(req, res) {
         }
         await sendTelegramMessage(
           chatId,
-          `🔌 <b>Disconnected!</b>\nAapka Telegram ab kisi Gmail se linked nahi hai. Dobara connect karne ke liye apna Gmail + 1-min code bhejein.`
+          `🔌 <b>Disconnected!</b>\nAapka Telegram ab kisi Gmail se linked nahi hai. Dobara connect karne ke liye app se connect karein.`
         );
         return res.status(200).json({ status: 'Handled /disconnect' });
       }
@@ -352,7 +406,7 @@ export default async function handler(req, res) {
         if (REQUIRE_GMAIL_CONNECT && !linked?.email) {
           await sendTelegramMessage(
             chatId,
-            `🔒 Pehle apna Gmail connect karein! <b>LinkWala App → Settings → Connect to Telegram</b> se Gmail + 1-min code bhejein.`
+            `🔒 Pehle apna Gmail connect karein! <b>LinkWala App → Settings → Connect to Telegram</b> se Gmail connect karein.`
           );
           return res.status(200).json({ status: 'Unlinked /myfiles' });
         }
@@ -372,13 +426,117 @@ export default async function handler(req, res) {
           return res.status(200).json({ status: 'Empty /myfiles' });
         }
         const lines = recent
-          .map((f, i) => `${i + 1}. <b>${f.fileName}</b>\n🔗 ${toPublicFileDto(f, publicOrigin).shareUrl}`)
+          .map((f, i) => {
+            const dto = toPublicFileDto(f, publicOrigin);
+            return (
+              `${i + 1}. <b>${f.fileName}</b>\n` +
+              `👁 ${dto.qualifiedViews} views • ⬇️ ${dto.downloadsCount} dl • 💵 $${Number(dto.earnedUsd || 0).toFixed(4)}\n` +
+              `🔗 ${dto.shareUrl}`
+            );
+          })
           .join('\n\n');
         await sendTelegramMessage(
           chatId,
           `📂 <b>Your Cloud Files (${totalCount}):</b>\n\n${lines}`
         );
         return res.status(200).json({ status: 'Handled /myfiles' });
+      }
+
+      if (text.startsWith('/earnings') || text.startsWith('/balance') || text.startsWith('/stats')) {
+        const linked = senderId ? await User.findOne({ telegramUserId: senderId }).lean() : null;
+        if (!linked?.email) {
+          await sendTelegramMessage(
+            chatId,
+            `🔒 Earnings dekhne ke liye pehle <b>LinkWala App → Settings → Connect to Telegram</b> se apna Gmail connect karein.`
+          );
+          return res.status(200).json({ status: 'Unlinked /earnings' });
+        }
+        const cfg = getRewardConfig();
+        const agg = await File.aggregate([
+          { $match: { ownerEmail: linked.email, status: 'active' } },
+          {
+            $group: {
+              _id: null,
+              totalFiles: { $sum: 1 },
+              views: { $sum: '$viewsCount' },
+              qualified: { $sum: '$qualifiedViews' },
+              downloads: { $sum: '$downloadsCount' },
+            },
+          },
+        ]);
+        const t = agg[0] || {};
+        const bal = Number(linked.walletBalanceUsd || 0).toFixed(2);
+        const earned = Number(linked.totalEarnedUsd || 0).toFixed(2);
+        await sendTelegramMessage(
+          chatId,
+          `💵 <b>LinkWala Creator Dashboard (USD)</b>\n\n` +
+            `📧 <b>Account:</b> ${linked.email}\n` +
+            `📁 <b>Files:</b> ${t.totalFiles || 0}\n` +
+            `👁 <b>Qualified Views (24h unique):</b> ${t.qualified || 0}\n` +
+            `⬇️ <b>Downloads:</b> ${t.downloads || 0}\n` +
+            `📈 <b>Views Rate:</b> $${cfg.cpmUsd.toFixed(2)} / 1,000 Views\n` +
+            `📥 <b>Downloads Rate:</b> $${cfg.downloadCpmUsd.toFixed(2)} / 1,000 Downloads\n\n` +
+            `💵 <b>Wallet Balance:</b> $${bal}\n` +
+            `🏆 <b>Total Earned:</b> $${earned}\n\n` +
+            `<i>Withdraw (UPI or PayPal):</i>\n<code>/withdraw your@upi</code> ya <code>/withdraw you@paypal.com</code> (Min $${cfg.minWithdrawalUsd.toFixed(2)})`
+        );
+        return res.status(200).json({ status: 'Handled /earnings' });
+      }
+
+      if (text.startsWith('/rates')) {
+        const cfg = getRewardConfig();
+        const rateLines = (cfg.payoutRates || [])
+          .map((r) => `• <b>${r.label}:</b> <code>${r.rate}</code> (${r.unit})`)
+          .join('\n');
+        await sendTelegramMessage(
+          chatId,
+          `📊 <b>LinkWala Creator Payout Rates (USD)</b>\n\n` +
+            `${rateLines}\n\n` +
+            `💳 <b>Supported Methods:</b> UPI (India) & PayPal (Global)\n` +
+            `🛡 <b>Qualified View Rule:</b> ${cfg.minWatchSeconds}s+ play • 1 view / IP+Device / 24h • Self-views blocked`
+        );
+        return res.status(200).json({ status: 'Handled /rates' });
+      }
+
+      if (text.startsWith('/withdraw')) {
+        const linked = senderId ? await User.findOne({ telegramUserId: senderId }).lean() : null;
+        if (!linked?.email) {
+          await sendTelegramMessage(chatId, `🔒 Pehle apna Gmail connect karein.`);
+          return res.status(200).json({ status: 'Unlinked /withdraw' });
+        }
+        const parts = text.split(/\s+/);
+        const rawTarget = (parts[1] || '').trim();
+        const isPaypalTarget = rawTarget.includes('@') && /\.[a-z]{2,}$/i.test(rawTarget);
+        const payoutMethod = rawTarget
+          ? (isPaypalTarget ? 'paypal' : 'upi')
+          : (linked.payoutMethod || (linked.paypalEmail && !linked.upiId ? 'paypal' : 'upi'));
+        const payoutTarget = rawTarget || (payoutMethod === 'paypal' ? (linked.paypalEmail || '') : (linked.upiId || ''));
+        const amountArg = parts[2] ? Number(parts[2]) : Number(linked.walletBalanceUsd || 0);
+        try {
+          const resWithdraw = await createWithdrawalRequest({
+            email: linked.email,
+            telegramUserId: senderId,
+            amountUsd: amountArg,
+            payoutMethod,
+            payoutTarget,
+          });
+          await sendTelegramMessage(
+            chatId,
+            `✅ <b>Withdrawal Request Submitted!</b>\n\n` +
+              `💵 <b>Amount:</b> $${resWithdraw.payout.amountUsd.toFixed(2)} USD\n` +
+              `💳 <b>Method:</b> ${resWithdraw.payout.payoutMethod === 'paypal' ? 'PayPal' : 'UPI'}\n` +
+              `🏦 <b>Account:</b> <code>${resWithdraw.payout.payoutTarget}</code>\n` +
+              `⏳ <b>Status:</b> Pending Admin Approval (24-72h)\n` +
+              `💼 <b>Remaining Balance:</b> $${resWithdraw.walletBalanceUsd.toFixed(2)}`
+          );
+        } catch (wErr) {
+          await sendTelegramMessage(
+            chatId,
+            `❌ <b>Withdrawal Error:</b> ${wErr.message}\n\n` +
+              `UPI: <code>/withdraw name@ybl</code>\nPayPal: <code>/withdraw you@gmail.com</code>`
+          );
+        }
+        return res.status(200).json({ status: 'Handled /withdraw' });
       }
 
       // 2-step flow Step 1: User sends Gmail only
@@ -486,10 +644,41 @@ export default async function handler(req, res) {
       }
 
       try {
+        const ownerTag = connectedUser?.email
+          ? `Owner: ${connectedUser.email} (TG: ${senderId})`
+          : `Admin TG: ${senderId}`;
+        const captionText = `${mediaMeta.fileName}\n${ownerTag}`;
         const { telegramChannelId, telegramMessageId } = await copyFileToStorageChannel(
           chatId,
-          message.message_id
+          message.message_id,
+          captionText
         );
+
+        // Optional dual-channel backup: if TELEGRAM_BACKUP_CHANNEL_ID is set, mirror to backup channel too
+        let backupChannelId = null;
+        let backupMessageId = null;
+        const backupChan = (process.env.TELEGRAM_BACKUP_CHANNEL_ID || '').trim();
+        if (backupChan && backupChan !== String(telegramChannelId)) {
+          try {
+            const bRes = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/copyMessage`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                chat_id: backupChan,
+                from_chat_id: chatId,
+                message_id: message.message_id,
+                caption: captionText,
+              }),
+            });
+            const bJson = await bRes.json();
+            if (bJson?.ok && bJson?.result?.message_id) {
+              backupChannelId = backupChan;
+              backupMessageId = bJson.result.message_id;
+            }
+          } catch (bErr) {
+            console.warn('Backup channel copy failed (non-fatal):', bErr?.message || bErr);
+          }
+        }
 
         const { file, isDuplicate } = await indexTelegramFileRecord({
           fileName: mediaMeta.fileName,
@@ -498,6 +687,8 @@ export default async function handler(req, res) {
           fileType: mediaMeta.fileType,
           telegramChannelId,
           telegramMessageId,
+          backupChannelId,
+          backupMessageId,
           telegramFileId: mediaMeta.telegramFileId,
           telegramFileUniqueId: mediaMeta.telegramFileUniqueId,
           thumbnail: null,
@@ -519,11 +710,11 @@ export default async function handler(req, res) {
         await sendTelegramMessage(
           chatId,
           `${isDuplicate ? 'ℹ️ <b>Already in Your Cloud</b>' : '✅ <b>Saved to Your LinkWala Cloud!</b>'}\n\n` +
-            (connectedUser?.email ? `📧 <b>Account:</b> ${connectedUser.email}\n` : '') +
-            `📄 <b>File:</b> ${file.fileName}\n` +
+            (connectedUser?.email ? `📧 <b>Account:</b> ${escapeHtml(connectedUser.email)}\n` : '') +
+            `📄 <b>File:</b> ${escapeHtml(file.fileName)}\n` +
             `📦 <b>Size:</b> ${sizeMb}\n` +
-            `🏷️ <b>Type:</b> ${file.fileType.toUpperCase()}\n\n` +
-            `🔗 <b>Share Link:</b>\n<code>${shareUrl}</code>`,
+            `🏷️ <b>Type:</b> ${escapeHtml(file.fileType.toUpperCase())}\n\n` +
+            `🔗 <b>Share Link:</b>\n<code>${escapeHtml(shareUrl)}</code>`,
           {
             reply_to_message_id: message.message_id,
             reply_markup: {

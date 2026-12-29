@@ -16,6 +16,37 @@ const UserSchema = new mongoose.Schema(
       trim: true,
       index: true,
     },
+    name: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    photo: {
+      type: String,
+      default: '',
+    },
+    passwordHash: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    role: {
+      type: String,
+      enum: ['user', 'admin'],
+      default: 'user',
+    },
+    tokenValidAfter: {
+      type: Date,
+      default: null,
+    },
+    failedLoginAttempts: {
+      type: Number,
+      default: 0,
+    },
+    lockUntil: {
+      type: Date,
+      default: null,
+    },
     telegramUserId: {
       type: String,
       default: null,
@@ -44,6 +75,42 @@ const UserSchema = new mongoose.Schema(
     unlockedTags: {
       type: [String],
       default: ['viral'],
+    },
+    upiId: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    paypalEmail: {
+      type: String,
+      default: '',
+      lowercase: true,
+      trim: true,
+    },
+    payoutMethod: {
+      type: String,
+      enum: ['upi', 'paypal'],
+      default: 'upi',
+    },
+    walletBalanceUsd: {
+      type: Number,
+      default: 0,
+    },
+    walletPendingUsd: {
+      type: Number,
+      default: 0,
+    },
+    totalEarnedUsd: {
+      type: Number,
+      default: 0,
+    },
+    totalWithdrawnUsd: {
+      type: Number,
+      default: 0,
+    },
+    lastRewardAt: {
+      type: Date,
+      default: null,
     },
   },
   {

@@ -73,6 +73,14 @@ const FileSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    backupChannelId: {
+      type: String,
+      default: null,
+    },
+    backupMessageId: {
+      type: Number,
+      default: null,
+    },
     errorMessage: {
       type: String,
       default: null,
@@ -92,6 +100,26 @@ const FileSchema = new mongoose.Schema(
       type: String,
       default: null,
       index: true,
+    },
+    viewsCount: {
+      type: Number,
+      default: 0,
+    },
+    qualifiedViews: {
+      type: Number,
+      default: 0,
+    },
+    downloadsCount: {
+      type: Number,
+      default: 0,
+    },
+    earnedInr: {
+      type: Number,
+      default: 0,
+    },
+    earnedUsd: {
+      type: Number,
+      default: 0,
     },
   },
   {
