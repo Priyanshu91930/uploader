@@ -1,5 +1,6 @@
 import { connectDB } from './config/db.js';
 import File from './models/File.js';
+import joinHandler from './join.js';
 
 function escapeHtml(str = '') {
   return String(str)
@@ -23,6 +24,9 @@ function formatSize(bytes = 0) {
  * Opens LinkWala app directly without exposing storage/CDN URLs.
  */
 export default async function handler(req, res) {
+  if (req.query?.join === '1') {
+    return joinHandler(req, res);
+  }
   const { url = '', title = 'Shared Video', fileId = '' } = req.query;
 
   let displayTitle = title || 'Shared Media';

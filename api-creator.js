@@ -1,4 +1,5 @@
 import { connectDB } from './config/db.js';
+import authHandler from './api-auth.js';
 import File from './models/File.js';
 import User from './models/User.js';
 import PayoutRequest from './models/PayoutRequest.js';
@@ -16,6 +17,9 @@ import {
 } from './services/rewardService.js';
 
 export default async function handler(req, res) {
+  if (req.query?.scope === 'auth') {
+    return authHandler(req, res);
+  }
   setCorsHeaders(res, req);
   if (req.method === 'OPTIONS') return res.status(200).end();
 

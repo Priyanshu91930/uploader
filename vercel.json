@@ -2,21 +2,30 @@
   "version": 2,
   "builds": [
     { "src": "api-admin-storage.js", "use": "@vercel/node" },
-    { "src": "api-auth.js", "use": "@vercel/node" },
     { "src": "api-creator.js", "use": "@vercel/node" },
     { "src": "api-files.js", "use": "@vercel/node" },
     { "src": "api-telegram-connect.js", "use": "@vercel/node" },
     { "src": "api-telegram-upload.js", "use": "@vercel/node" },
     { "src": "file-delivery.js", "use": "@vercel/node" },
     { "src": "index.js", "use": "@vercel/node" },
-    { "src": "join.js", "use": "@vercel/node" },
     { "src": "telegram-webhook.js", "use": "@vercel/node" },
-    { "src": "upload-config.js", "use": "@vercel/node" },
     { "src": "verify-channel.js", "use": "@vercel/node" },
     { "src": "videos.js", "use": "@vercel/node" },
     { "src": "watch.js", "use": "@vercel/node" }
   ],
   "routes": [
+    {
+      "src": "/upload-config",
+      "dest": "/index.js?uploadConfig=1"
+    },
+    {
+      "src": "/api/upload-config",
+      "dest": "/index.js?uploadConfig=1"
+    },
+    {
+      "src": "/join",
+      "dest": "/watch.js?join=1"
+    },
     {
       "src": "/api/telegram/upload",
       "dest": "/api-telegram-upload.js"
@@ -71,7 +80,7 @@
     },
     {
       "src": "/api/auth/([^/]+)",
-      "dest": "/api-auth.js?action=$1"
+      "dest": "/api-creator.js?scope=auth&action=$1"
     },
     {
       "src": "/api/creator/([^/]+)",
