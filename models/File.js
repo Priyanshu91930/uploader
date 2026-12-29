@@ -101,6 +101,11 @@ const FileSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    ownerTelegramUsername: {
+      type: String,
+      default: null,
+      trim: true,
+    },
     viewsCount: {
       type: Number,
       default: 0,

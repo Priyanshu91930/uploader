@@ -139,10 +139,19 @@ export default async function handler(req, res) {
       }
 
       if (action === 'metadata') {
+        let ownerHandle = dto.ownerTelegramUsername;
+        if (!ownerHandle && doc.ownerEmail) {
+          const ownerDoc = await User.findOne({ email: doc.ownerEmail })
+            .select('telegramUsername')
+            .lean();
+          if (ownerDoc?.telegramUsername) {
+            ownerHandle = `@${String(ownerDoc.telegramUsername).replace(/^@/, '')}`;
+          }
+        }
         // Redact creator email & private earnings on public share metadata lookup
         const publicMeta = {
           ...dto,
-          ownerEmail: undefined,
+          ownerTelegramUsername: ownerHandle || null,
           earnedUsd: undefined,
           deliveryMode: doc.r2Mirrored ? 'telegram+r2' : 'telegram',
         };

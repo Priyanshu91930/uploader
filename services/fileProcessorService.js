@@ -26,8 +26,12 @@ export async function indexTelegramFileRecord({
   uploadedByAdminId = null,
   ownerEmail = null,
   uploadedByTelegramId = null,
+  ownerTelegramUsername = null,
 }) {
   const cleanOwnerEmail = ownerEmail ? String(ownerEmail).trim().toLowerCase() : null;
+  const cleanTgUsername = ownerTelegramUsername
+    ? String(ownerTelegramUsername).replace(/^@/, '').trim()
+    : null;
 
   // Duplicate check scoped per-user (ownerEmail or guest telegram ID)
   const idMatch = telegramFileUniqueId
@@ -69,6 +73,7 @@ export async function indexTelegramFileRecord({
     uploadedByAdminId: uploadedByAdminId ? String(uploadedByAdminId) : null,
     ownerEmail: cleanOwnerEmail,
     uploadedByTelegramId: uploadedByTelegramId ? String(uploadedByTelegramId) : null,
+    ownerTelegramUsername: cleanTgUsername,
   });
 
   // Optional auto-mirror ONLY if explicitly enabled via AUTO_MIRROR_R2=true

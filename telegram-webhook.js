@@ -734,9 +734,16 @@ export default async function handler(req, res) {
       }
 
       try {
-        const ownerTag = connectedUser?.email
-          ? `Owner: ${connectedUser.email} (TG: ${senderId})`
-          : `Admin TG: ${senderId}`;
+        const tgHandle = (
+          connectedUser?.telegramUsername ||
+          message.from?.username ||
+          ''
+        )
+          .replace(/^@/, '')
+          .trim();
+        const ownerTag = tgHandle
+          ? `Owner: @${tgHandle} (TG: ${senderId})`
+          : `Owner TG: ${senderId}`;
         const captionText = `${mediaMeta.fileName}\n${ownerTag}`;
         const { telegramChannelId, telegramMessageId } = await copyFileToStorageChannel(
           chatId,
@@ -786,6 +793,7 @@ export default async function handler(req, res) {
           uploadedByAdminId: !connectedUser?.email && isAdmin ? senderId : null,
           ownerEmail: connectedUser?.email || null,
           uploadedByTelegramId: senderId,
+          ownerTelegramUsername: tgHandle || null,
         });
 
         const publicDto = toPublicFileDto(file, publicOrigin);
